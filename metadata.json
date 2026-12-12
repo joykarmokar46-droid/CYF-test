@@ -1,0 +1,6 @@
+{
+  "name": "Create Your Future (CYF)",
+  "description": "Structured 400-lesson English fluency platform across Beginner, Intermediate, Expert, and Advanced levels with 70% gate exams, live AI speaking sessions, pronunciation coaching, and certification.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

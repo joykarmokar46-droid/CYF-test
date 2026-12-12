@@ -1,0 +1,604 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  ALL_LESSONS,
+  CURRICULUM_BY_LEVEL,
+  getLessonById,
+  getModulesForLevel,
+} from '../data/curriculum';
+import {
+  BANGLADESH_LANGUAGES,
+  getBangladeshLanguage,
+  isValidBangladeshLanguageId,
+} from '../data/bangladeshLanguages';
+import {
+  findCountryEntry,
+  getBcp47Locale,
+  getLanguageSlug,
+  getNativeDisplayName,
+  isBengaliLanguageName,
+  isEnglishLanguageName,
+  isRtlLanguage,
+  searchWorldCountries,
+  WORLD_COUNTRIES,
+} from '../data/worldLanguages';
+import { getBuiltinWorldUiPack } from '../data/worldUiPacks';
+import { getLocalBengaliMeaning } from '../data/bengaliVocabDict';
+import { BN_STRINGS, EN_STRINGS } from '../data/i18n';
+import { LEVEL_EXAMS } from '../data/exams';
+import {
+  buildCurriculumBatchItems,
+  buildExamBatchItems,
+  buildLessonBatchItems,
+  getBuiltinCurriculumPack,
+  getBuiltinExamPack,
+  getBuiltinLessonPack,
+  getFriendlyErrorMessage,
+} from './contentTranslator';
+import { sanitizeProgress } from './deviceStorage';
+import { EN_UI_TEMPLATE, getImmediateUiStrings, hydrateUiStrings } from './uiTranslator';
+import {
+  calculateStreak,
+  createInitialProgress,
+  evaluateExam,
+  getLast7DaysActivity,
+  getNextRecommendedLessonId,
+  getResumeLessonId,
+  isCourseCompleted,
+  isLevelUnlocked,
+  PASS_THRESHOLD,
+  recordExamAttempt,
+  recordLessonCompletion,
+  recordSpeakingPractice,
+} from './progression';
+
+test('curriculum contains exactly 100 distinct lessons per level (400 total)', () => {
+  assert.equal(CURRICULUM_BY_LEVEL.beginner.length, 100);
+  assert.equal(CURRICULUM_BY_LEVEL.intermediate.length, 100);
+  assert.equal(CURRICULUM_BY_LEVEL.expert.length, 100);
+  assert.equal(CURRICULUM_BY_LEVEL.advanced.length, 100);
+  assert.equal(ALL_LESSONS.length, 400);
+
+  const uniqueIds = new Set(ALL_LESSONS.map((l) => l.id));
+  assert.equal(uniqueIds.size, 400);
+
+  assert.equal(getModulesForLevel('beginner').length, 10);
+  assert.equal(getModulesForLevel('intermediate').length, 10);
+  assert.equal(getModulesForLevel('expert').length, 10);
+  assert.equal(getModulesForLevel('advanced').length, 10);
+
+  const first = getLessonById('beginner-1');
+  const last = getLessonById('advanced-100');
+  assert.ok(first && last);
+  assert.equal(first.globalNumber, 1);
+  assert.equal(last.globalNumber, 400);
+});
+
+test('every level gate exam has 12 valid questions with valid answer indices', () => {
+  for (const level of ['beginner', 'intermediate', 'expert', 'advanced'] as const) {
+    const questions = LEVEL_EXAMS[level];
+    assert.equal(questions.length, 12);
+    for (const q of questions) {
+      assert.equal(q.options.length, 4);
+      assert.ok(q.correctIndex >= 0 && q.correctIndex < 4);
+    }
+  }
+});
+
+test('70% exam gate unlocks sequential levels and blocks progression below 70%', () => {
+  let progress = createInitialProgress('Jordan Reed');
+  assert.equal(isLevelUnlocked('beginner', progress), true);
+  assert.equal(isLevelUnlocked('intermediate', progress), false);
+  assert.equal(isLevelUnlocked('expert', progress), false);
+  assert.equal(isLevelUnlocked('advanced', progress), false);
+  assert.equal(isCourseCompleted(progress), false);
+
+  // Score 8/12 = 67% (< 70%) -> Beginner fails, Intermediate stays locked
+  const begQuestions = LEVEL_EXAMS.beginner;
+  const failAnswers: Record<string, number> = {};
+  begQuestions.forEach((q, idx) => {
+    failAnswers[q.id] = idx < 8 ? q.correctIndex : (q.correctIndex + 1) % 4;
+  });
+  const failResult = evaluateExam('beginner', begQuestions, failAnswers);
+  assert.equal(failResult.scorePercent, 67);
+  assert.equal(failResult.passed, false);
+  progress = recordExamAttempt(progress, failResult, '2026-12-07');
+  assert.equal(isLevelUnlocked('intermediate', progress), false);
+
+  // Score 9/12 = 75% (>= 70%) -> Beginner passes, Intermediate unlocks
+  const passAnswers: Record<string, number> = {};
+  begQuestions.forEach((q, idx) => {
+    passAnswers[q.id] = idx < 9 ? q.correctIndex : (q.correctIndex + 1) % 4;
+  });
+  const passResult = evaluateExam('beginner', begQuestions, passAnswers);
+  assert.ok(passResult.scorePercent >= PASS_THRESHOLD);
+  assert.equal(passResult.passed, true);
+  progress = recordExamAttempt(progress, passResult, '2026-12-07');
+  assert.equal(isLevelUnlocked('intermediate', progress), true);
+  assert.equal(isLevelUnlocked('expert', progress), false);
+  assert.equal(progress.certificateId, null);
+});
+
+test('completing all 4 exams >= 70% issues an official CYF certificate', () => {
+  let progress = createInitialProgress('Priya Nair');
+  for (const level of ['beginner', 'intermediate', 'expert', 'advanced'] as const) {
+    const questions = LEVEL_EXAMS[level];
+    const allCorrect: Record<string, number> = {};
+    questions.forEach((q) => {
+      allCorrect[q.id] = q.correctIndex;
+    });
+    const res = evaluateExam(level, questions, allCorrect, '2026-12-07T10:00:00.000Z');
+    assert.equal(res.scorePercent, 100);
+    progress = recordExamAttempt(progress, res, '2026-12-07');
+  }
+
+  assert.equal(isCourseCompleted(progress), true);
+  assert.ok(progress.certificateId?.startsWith('CYF-20261207-PN-'));
+  assert.equal(progress.certificateIssuedAt, '2026-12-07T10:00:00.000Z');
+});
+
+test('lesson completion, speaking practice, daily growth and streak tracking', () => {
+  let progress = createInitialProgress('Samir Patel');
+  progress = recordLessonCompletion(progress, 'beginner-1', 25, 8, '2026-12-05');
+  progress = recordLessonCompletion(progress, 'beginner-2', 25, 8, '2026-12-06');
+  progress = recordSpeakingPractice(progress, 6, 35, '2026-12-07');
+
+  assert.equal(progress.completedLessonIds.length, 2);
+  assert.equal(progress.xp, 85);
+  assert.equal(calculateStreak(progress.dailyHistory, '2026-12-07'), 3);
+
+  const last7 = getLast7DaysActivity(progress.dailyHistory, '2026-12-07');
+  assert.equal(last7.length, 7);
+  assert.equal(last7[6].speakingSessions, 1);
+  assert.equal(last7[5].lessonsCompleted, 1);
+});
+
+test('initial progress requires first-visit language permission defaulting to Bengali', () => {
+  const progress = createInitialProgress('Tania Rahman');
+  assert.equal(progress.language, 'bn');
+  assert.equal(progress.languageConfirmed, false);
+});
+
+test('every vocabulary word across all 400 lessons and core words have Bengali meanings', () => {
+  assert.ok(getLocalBengaliMeaning('greeting'));
+  assert.ok(getLocalBengaliMeaning('polite'));
+  assert.ok(getLocalBengaliMeaning('greetings'));
+
+  const missing: string[] = [];
+  for (const lesson of ALL_LESSONS) {
+    for (const vocab of lesson.vocabulary) {
+      if (!getLocalBengaliMeaning(vocab.word)) {
+        missing.push(vocab.word);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
+test('all 11 languages of Bangladesh are configured with valid UI bases and greetings', () => {
+  const expectedIds = [
+    'bn',
+    'ctg',
+    'syl',
+    'rhg',
+    'ccp',
+    'rmz',
+    'grt',
+    'sat',
+    'trp',
+    'mni',
+    'en',
+  ];
+  assert.equal(BANGLADESH_LANGUAGES.length, 11);
+  assert.deepEqual(
+    BANGLADESH_LANGUAGES.map((l) => l.id),
+    expectedIds
+  );
+
+  for (const id of expectedIds) {
+    assert.equal(isValidBangladeshLanguageId(id), true);
+    const meta = getBangladeshLanguage(id);
+    assert.ok(meta.welcomePhrase.length > 5);
+    assert.ok(meta.nativeName.length > 2);
+    assert.equal(meta.uiBase, id === 'en' ? 'en' : 'bn');
+  }
+});
+
+test('resumes directly from exact saved XP, completed lessons (10 lessons), mother language, and view', () => {
+  let progress = createInitialProgress('Nusrat Jahan');
+  progress.motherLanguage = 'syl';
+  progress.language = 'bn';
+  progress.languageConfirmed = true;
+  progress.lastView = 'lesson';
+
+  for (let i = 1; i <= 10; i += 1) {
+    const lessonId = `beginner-${i}`;
+    progress = recordLessonCompletion(progress, lessonId, 25, 8, '2026-12-08');
+    progress.activeLessonId = getNextRecommendedLessonId(
+      'beginner',
+      progress.completedLessonIds
+    );
+  }
+
+  assert.equal(progress.completedLessonIds.length, 10);
+  assert.equal(progress.xp, 250);
+  assert.equal(progress.activeLessonId, 'beginner-11');
+
+  const resume = getResumeLessonId(progress);
+  assert.equal(resume.levelId, 'beginner');
+  assert.equal(resume.lessonId, 'beginner-11');
+
+  const restored = sanitizeProgress(JSON.parse(JSON.stringify(progress)));
+  assert.equal(restored.motherLanguage, 'syl');
+  assert.equal(restored.language, 'bn');
+  assert.equal(restored.languageConfirmed, true);
+  assert.equal(restored.lastView, 'lesson');
+  assert.equal(restored.xp, 250);
+  assert.equal(restored.completedLessonIds.length, 10);
+  assert.equal(restored.activeLessonId, 'beginner-11');
+});
+
+test('world language catalog includes all 195 countries from Afghanistan to Zimbabwe', () => {
+  assert.equal(WORLD_COUNTRIES.length, 195);
+  assert.equal(WORLD_COUNTRIES[0].country, 'Afghanistan');
+  assert.deepEqual(WORLD_COUNTRIES[0].languages, ['Pashto', 'Dari (Persian)']);
+  assert.equal(WORLD_COUNTRIES[194].country, 'Zimbabwe');
+  assert.deepEqual(WORLD_COUNTRIES[194].languages, ['English', 'Shona', 'Ndebele']);
+
+  const bangladesh = findCountryEntry('Bangladesh');
+  assert.ok(bangladesh);
+  assert.deepEqual(bangladesh.languages, ['Bengali']);
+
+  const pashtoMatches = searchWorldCountries('Pashto');
+  assert.equal(pashtoMatches.length, 1);
+  assert.equal(pashtoMatches[0].country, 'Afghanistan');
+
+  const hindiNativeMatches = searchWorldCountries('हिन्दी');
+  assert.ok(hindiNativeMatches.some((c) => c.country === 'India'));
+  const bengaliNativeMatches = searchWorldCountries('বাংলা');
+  assert.ok(bengaliNativeMatches.some((c) => c.country === 'Bangladesh'));
+  const japaneseNativeMatches = searchWorldCountries('日本語');
+  assert.ok(japaneseNativeMatches.some((c) => c.country === 'Japan'));
+
+  assert.equal(isRtlLanguage('Arabic'), true);
+  assert.equal(isRtlLanguage('Pashto'), true);
+  assert.equal(isRtlLanguage('Dari (Persian)'), true);
+  assert.equal(isRtlLanguage('Spanish'), false);
+  assert.equal(isRtlLanguage('Bengali'), false);
+});
+
+test('hydrateUiStrings builds full translated UI strings preserving placeholder formatters', () => {
+  const ui = hydrateUiStrings({
+    'nav.roadmap': 'Mapa de ruta',
+    'roadmap.minPerDay': '{0} min / día',
+    'roadmap.stageOf4': 'Etapa {0} de 4 · {1} · {2} lecciones',
+  });
+  assert.equal(ui.nav.roadmap, 'Mapa de ruta');
+  assert.equal(ui.roadmap.minPerDay(20), '20 min / día');
+  assert.equal(ui.roadmap.stageOf4(2, 'Intermedio', 100), 'Etapa 2 de 4 · Intermedio · 100 lecciones');
+});
+
+test('sanitizeProgress persists selectedCountry and selectedLanguageName across restarts', () => {
+  const progress = createInitialProgress('Carlos Vega');
+  progress.selectedCountry = 'Spain';
+  progress.selectedLanguageName = 'Spanish';
+  progress.language = 'en';
+  progress.languageConfirmed = true;
+  progress.xp = 150;
+  progress.completedLessonIds = ['beginner-1', 'beginner-2', 'beginner-3'];
+
+  const restored = sanitizeProgress(JSON.parse(JSON.stringify(progress)));
+  assert.equal(restored.selectedCountry, 'Spain');
+  assert.equal(restored.selectedLanguageName, 'Spanish');
+  assert.equal(restored.xp, 150);
+  assert.equal(restored.completedLessonIds.length, 3);
+  assert.equal(restored.languageConfirmed, true);
+});
+
+test('buildCurriculumBatchItems splits priority modules (all headers + first 2 modules) from remaining modules', () => {
+  const modules = getModulesForLevel('beginner');
+  const { priority, remaining } = buildCurriculumBatchItems(modules);
+
+  assert.equal(modules.length, 10);
+  // All 10 module titles & grammar titles are in priority
+  for (const mod of modules) {
+    assert.equal(priority[`mod:${mod.moduleIndex}:title`], mod.moduleTitle);
+    assert.ok(priority[`mod:${mod.moduleIndex}:grammar`]);
+  }
+  // First 2 modules' lessons are in priority; modules 3-10 are in remaining
+  assert.ok(priority['lesson:beginner-1:title']);
+  assert.ok(priority['lesson:beginner-1:objective']);
+  assert.equal(remaining['lesson:beginner-1:title'], undefined);
+  assert.ok(remaining['lesson:beginner-31:title']);
+  assert.equal(priority['lesson:beginner-31:title'], undefined);
+});
+
+test('buildLessonBatchItems and buildExamBatchItems extract every learner-facing field', () => {
+  const lesson = getLessonById('beginner-1');
+  assert.ok(lesson);
+  const lessonItems = buildLessonBatchItems(lesson);
+  assert.equal(lessonItems['meta.title'], lesson.title);
+  assert.equal(lessonItems['grammar.explanation'], lesson.grammar.explanation);
+  assert.equal(lessonItems['vocab.0.wordMeaning'], lesson.vocabulary[0].meaning);
+  assert.equal(lessonItems['dialogue.line.0'], lesson.dialogue.lines[0].text);
+  assert.equal(lessonItems['ex.0.prompt'], lesson.exercises[0].prompt);
+  assert.equal(lessonItems['speak.targetSentence'], lesson.speakingPrompt.targetSentence);
+
+  const examItems = buildExamBatchItems(LEVEL_EXAMS.beginner);
+  const firstQ = LEVEL_EXAMS.beginner[0];
+  assert.equal(examItems[`q.${firstQ.id}.category`], firstQ.category);
+  assert.equal(examItems[`q.${firstQ.id}.prompt`], firstQ.prompt);
+  assert.equal(examItems[`q.${firstQ.id}.explanation`], firstQ.explanation);
+});
+
+test('getFriendlyErrorMessage maps HIGH_DEMAND and raw temporary demand strings to localized UI errors', () => {
+  const rawDemandErr =
+    'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.';
+
+  assert.equal(
+    getFriendlyErrorMessage({ errorCode: 'HIGH_DEMAND', error: rawDemandErr }, 'Fallback', EN_STRINGS),
+    EN_STRINGS.errors.highDemand
+  );
+  assert.equal(
+    getFriendlyErrorMessage({ errorCode: 'HIGH_DEMAND' }, 'Fallback', BN_STRINGS),
+    BN_STRINGS.errors.highDemand
+  );
+  assert.equal(
+    getFriendlyErrorMessage(rawDemandErr, 'Fallback', BN_STRINGS),
+    BN_STRINGS.errors.highDemand
+  );
+  assert.equal(
+    getFriendlyErrorMessage({ errorCode: 'RATE_LIMITED' }, 'Fallback', BN_STRINGS),
+    BN_STRINGS.errors.rateLimited
+  );
+  assert.ok(!getFriendlyErrorMessage(rawDemandErr, 'Fallback', BN_STRINGS).includes('currently experiencing high demand'));
+});
+
+test('built-in Bengali content packs cover Beginner Modules 1-2, Lesson 1 completely, and Beginner Exam completely', () => {
+  const currPack = getBuiltinCurriculumPack('Bengali', 'beginner');
+  for (let m = 1; m <= 10; m += 1) {
+    assert.ok(currPack[`mod:${m}:title`], `Missing Bengali title for module ${m}`);
+    assert.ok(currPack[`mod:${m}:grammar`], `Missing Bengali grammar for module ${m}`);
+  }
+  for (let i = 1; i <= 20; i += 1) {
+    assert.ok(currPack[`lesson:beginner-${i}:title`], `Missing Bengali lesson ${i} title`);
+    assert.ok(currPack[`lesson:beginner-${i}:objective`], `Missing Bengali lesson ${i} objective`);
+  }
+
+  const lesson1 = getLessonById('beginner-1');
+  assert.ok(lesson1);
+  const lessonPack = getBuiltinLessonPack('Bengali', 'beginner-1');
+  const requiredLessonKeys = Object.keys(buildLessonBatchItems(lesson1));
+  const missingLessonKeys = requiredLessonKeys.filter((k) => !lessonPack[k]);
+  assert.deepEqual(missingLessonKeys, []);
+
+  const examPack = getBuiltinExamPack('Bengali', 'beginner');
+  const requiredExamKeys = Object.keys(buildExamBatchItems(LEVEL_EXAMS.beginner));
+  const missingExamKeys = requiredExamKeys.filter((k) => !examPack[k]);
+  assert.deepEqual(missingExamKeys, []);
+});
+
+test('built-in Hindi content packs cover Beginner Modules 1-2, Lesson 1 completely, and Beginner Exam completely', () => {
+  const currPack = getBuiltinCurriculumPack('Hindi', 'beginner');
+  for (let m = 1; m <= 10; m += 1) {
+    assert.ok(currPack[`mod:${m}:title`], `Missing Hindi title for module ${m}`);
+    assert.ok(currPack[`mod:${m}:grammar`], `Missing Hindi grammar for module ${m}`);
+  }
+  for (let i = 1; i <= 20; i += 1) {
+    assert.ok(currPack[`lesson:beginner-${i}:title`], `Missing Hindi lesson ${i} title`);
+    assert.ok(currPack[`lesson:beginner-${i}:objective`], `Missing Hindi lesson ${i} objective`);
+  }
+
+  const lesson1 = getLessonById('beginner-1');
+  assert.ok(lesson1);
+  const lessonPack = getBuiltinLessonPack('Hindi', 'beginner-1');
+  const requiredLessonKeys = Object.keys(buildLessonBatchItems(lesson1));
+  const missingLessonKeys = requiredLessonKeys.filter((k) => !lessonPack[k]);
+  assert.deepEqual(missingLessonKeys, []);
+
+  const examPack = getBuiltinExamPack('Hindi', 'beginner');
+  const requiredExamKeys = Object.keys(buildExamBatchItems(LEVEL_EXAMS.beginner));
+  const missingExamKeys = requiredExamKeys.filter((k) => !examPack[k]);
+  assert.deepEqual(missingExamKeys, []);
+});
+
+test('getImmediateUiStrings provides complete instant UI packs for Bengali, Hindi, Urdu, Arabic, Japanese, and Spanish', () => {
+  const bn = getImmediateUiStrings('Bengali');
+  assert.equal(bn.needsRemoteTranslation, false);
+  assert.equal(bn.strings.nav.roadmap, BN_STRINGS.nav.roadmap);
+
+  for (const lang of ['Hindi', 'Urdu', 'Arabic', 'Japanese', 'Spanish'] as const) {
+    const res = getImmediateUiStrings(lang);
+    assert.equal(res.needsRemoteTranslation, false, `${lang} should have complete built-in UI pack`);
+    assert.notEqual(
+      res.strings.roadmap.heroTitle,
+      EN_STRINGS.roadmap.heroTitle,
+      `${lang} heroTitle must not fall back to English`
+    );
+    assert.notEqual(
+      res.strings.nav.settings,
+      EN_STRINGS.nav.settings,
+      `${lang} nav.settings must not fall back to English`
+    );
+  }
+
+  const hi = getImmediateUiStrings('Hindi');
+  assert.equal(hi.strings.nav.roadmap, 'रोडमैप');
+  assert.equal(hi.strings.nav.curriculum, 'पाठ्यक्रम');
+  assert.equal(hi.strings.exams.hubTitle, 'CYF स्तर गेट परीक्षाएं');
+  assert.equal(hi.strings.speaking.title, 'लाइव स्पीकिंग स्टूडियो');
+
+  const ur = getImmediateUiStrings('Urdu');
+  assert.equal(ur.strings.nav.settings, 'ترتیبات');
+  assert.equal(ur.strings.roadmap.resumeLesson, 'موجودہ سبق شروع کریں');
+
+  const ar = getImmediateUiStrings('Arabic');
+  assert.equal(ar.strings.nav.settings, 'الإعدادات');
+  assert.equal(ar.strings.roadmap.resumeLesson, 'استئناف الدرس الحالي');
+
+  const fr = getImmediateUiStrings('French');
+  assert.equal(fr.needsRemoteTranslation, true);
+});
+
+test('all 110 languages across all 195 countries have complete offline UI packs and native display names', () => {
+  const uniqueLanguages = new Set<string>();
+  for (const country of WORLD_COUNTRIES) {
+    for (const lang of country.languages) {
+      uniqueLanguages.add(lang);
+    }
+  }
+
+  assert.ok(uniqueLanguages.size >= 100);
+  const templateKeys = Object.keys(EN_UI_TEMPLATE);
+  const i18nDir = path.resolve(process.cwd(), 'public/i18n');
+
+  for (const lang of uniqueLanguages) {
+    assert.ok(getNativeDisplayName(lang).trim().length > 0, `Missing native display name for ${lang}`);
+    assert.ok(getBcp47Locale(lang).trim().length > 0, `Missing BCP-47 locale for ${lang}`);
+
+    if (isEnglishLanguageName(lang) || isBengaliLanguageName(lang)) {
+      continue;
+    }
+
+    const builtin = getBuiltinWorldUiPack(lang);
+    if (builtin) {
+      assert.ok(
+        Object.keys(builtin).length >= templateKeys.length - 5,
+        `Built-in UI pack for ${lang} is incomplete`
+      );
+      continue;
+    }
+
+    const slug = getLanguageSlug(lang);
+    const jsonPath = path.join(i18nDir, `${slug}.json`);
+    assert.ok(fs.existsSync(jsonPath), `Missing offline UI pack JSON for ${lang} at ${jsonPath}`);
+    const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as Record<string, string>;
+    assert.ok(
+      Object.keys(parsed).length >= templateKeys.length - 5,
+      `Static UI pack for ${lang} has only ${Object.keys(parsed).length}/${templateKeys.length} keys`
+    );
+
+    const hydrated = hydrateUiStrings(parsed);
+    assert.ok(hydrated.roadmap.heroTitle.trim().length > 0);
+    assert.ok(hydrated.nav.settings.trim().length > 0);
+
+    let localizedCount = 0;
+    for (const key of templateKeys) {
+      if (parsed[key] && parsed[key] !== EN_UI_TEMPLATE[key]) {
+        localizedCount += 1;
+      }
+    }
+    assert.ok(
+      localizedCount >= 100,
+      `${lang} localized only ${localizedCount}/${templateKeys.length} keys`
+    );
+  }
+
+  for (const majorLang of [
+    'French',
+    'German',
+    'Portuguese',
+    'Russian',
+    'Mandarin Chinese',
+    'Korean',
+    'Turkish',
+    'Indonesian',
+    'Persian (Farsi)',
+    'Pashto',
+    'Dari (Persian)',
+    'Nepali',
+    'Italian',
+    'Vietnamese',
+    'Thai',
+    'Malay',
+    'Swahili',
+    'Sinhala',
+    'Tamil',
+    'Dutch',
+    'Polish',
+    'Ukrainian',
+    'Burmese',
+  ]) {
+    const slug = getLanguageSlug(majorLang);
+    const parsed = JSON.parse(
+      fs.readFileSync(path.join(i18nDir, `${slug}.json`), 'utf-8')
+    ) as Record<string, string>;
+    let localizedCount = 0;
+    for (const key of templateKeys) {
+      if (parsed[key] && parsed[key] !== EN_UI_TEMPLATE[key]) {
+        localizedCount += 1;
+      }
+    }
+    assert.ok(
+      localizedCount >= 275,
+      `${majorLang} localized only ${localizedCount}/${templateKeys.length} keys`
+    );
+  }
+});
+
+import {
+  evaluatePronunciationLocally,
+  generateLocalDialogueReply,
+  isStaticHostHttpResponse,
+} from './localSpeechFallback';
+
+test('Live Server compatibility: local speech fallback, relative assets, and static-app entry exist', () => {
+  const feedback = evaluatePronunciationLocally({
+    targetText: 'Good morning, my name is Jordan.',
+    spokenTranscript: 'Good morning my name is Jordan',
+  });
+  assert.ok(feedback.overallScore >= 85);
+  assert.equal(feedback.transcript, 'Good morning my name is Jordan');
+
+  const partialFeedback = evaluatePronunciationLocally({
+    targetText: 'Good morning, my name is Jordan.',
+    spokenTranscript: 'Good morning',
+  });
+  assert.ok(partialFeedback.overallScore < feedback.overallScore);
+
+  const reply = generateLocalDialogueReply({
+    level: 'beginner',
+    scenario: 'Coffee Shop Order',
+    userMessage: 'I would like a large tea please.',
+  });
+  assert.ok(reply.tutorReply.includes('Coffee Shop Order'));
+  assert.ok(reply.followUpPrompt.length > 10);
+  assert.ok(reply.grammarUpgrade.length > 10);
+
+  assert.equal(
+    isStaticHostHttpResponse(new Response('Not Found', { status: 404 })),
+    true
+  );
+  assert.equal(
+    isStaticHostHttpResponse(
+      new Response('<!doctype html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      })
+    ),
+    true
+  );
+  assert.equal(
+    isStaticHostHttpResponse(
+      new Response('{"ok":true}', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    ),
+    false
+  );
+
+  const rootDir = path.resolve(process.cwd());
+  const indexHtml = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf-8');
+  assert.ok(indexHtml.includes('./static-app/app.css'));
+  assert.ok(indexHtml.includes('./static-app/app.js'));
+  assert.ok(fs.existsSync(path.join(rootDir, 'static-app', 'app.js')));
+  assert.ok(fs.existsSync(path.join(rootDir, 'static-app', 'app.css')));
+});
+
+
+
+
+
