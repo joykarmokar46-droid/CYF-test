@@ -9,6 +9,7 @@ import { RoadmapOverview } from './components/RoadmapOverview';
 import { SettingsModal } from './components/SettingsModal';
 import { SpeakingLab } from './components/SpeakingLab';
 import { TopNav, type AppView } from './components/TopNav';
+import { VocabularyHub } from './components/VocabularyHub';
 import { UiLanguageProvider } from './context/UiLanguageContext';
 import { getLessonById, getLessonsByLevel } from './data/curriculum';
 import { EN_STRINGS, type UiStrings } from './data/i18n';
@@ -40,7 +41,10 @@ import {
   isLevelUnlocked,
   recordExamAttempt,
   recordLessonCompletion,
+  recordPracticeExamAttempt,
   recordSpeakingPractice,
+  recordVocabularyQuizCompletion,
+  toggleVocabularyWordMastered,
 } from './utils/progression';
 import {
   EN_UI_TEMPLATE,
@@ -79,6 +83,8 @@ export default function App() {
     () => progress.activeLevel || 'beginner'
   );
   const [examFocusLevel, setExamFocusLevel] = useState<LevelId>('beginner');
+  const [examInitialMode, setExamInitialMode] = useState<'gate' | 'practice'>('gate');
+  const [examModeNonce, setExamModeNonce] = useState(0);
   const [showLanguagePicker, setShowLanguagePicker] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -364,8 +370,21 @@ export default function App() {
       >
         <TopNav
           activeView={view}
+          activeExamMode={examInitialMode}
           language={progress.language}
           onNavigate={(nextView) => navigateTo(nextView)}
+          onOpenPractice={() => {
+            setExamFocusLevel(progress.activeLevel || 'beginner');
+            setExamInitialMode('practice');
+            setExamModeNonce((n) => n + 1);
+            navigateTo('exams');
+          }}
+          onOpenExams={() => {
+            setExamFocusLevel(progress.activeLevel || 'beginner');
+            setExamInitialMode('gate');
+            setExamModeNonce((n) => n + 1);
+            navigateTo('exams');
+          }}
           onContinueLearning={handleContinueLearning}
           onOpenSettings={() => setSettingsOpen(true)}
         />
@@ -416,13 +435,14 @@ export default function App() {
                 }))
               }
               onOpenLanguagePicker={() => setShowLanguagePicker(true)}
-              onOpenSettings={() => setSettingsOpen(true)}
               onOpenLevelCurriculum={(lvl) => {
                 setSelectedCurriculumLevel(lvl);
                 navigateTo('curriculum');
               }}
               onOpenExam={(lvl) => {
                 setExamFocusLevel(lvl);
+                setExamInitialMode('gate');
+                setExamModeNonce((n) => n + 1);
                 navigateTo('exams');
               }}
               onOpenSpeakingLab={() => navigateTo('speaking')}
@@ -439,8 +459,26 @@ export default function App() {
               onStartLesson={handleOpenLesson}
               onStartExam={(lvl) => {
                 setExamFocusLevel(lvl);
+                setExamInitialMode('gate');
+                setExamModeNonce((n) => n + 1);
                 navigateTo('exams');
               }}
+            />
+          )}
+
+          {view === 'vocabulary' && (
+            <VocabularyHub
+              initialLevel={progress.activeLevel || 'beginner'}
+              progress={progress}
+              onToggleMastered={(word) =>
+                updateProgress((prev) => toggleVocabularyWordMastered(prev, word))
+              }
+              onCompleteQuiz={(correctWords, correctCount) =>
+                updateProgress((prev) =>
+                  recordVocabularyQuizCompletion(prev, correctWords, correctCount)
+                )
+              }
+              onOpenLesson={handleOpenLesson}
             />
           )}
 
@@ -480,8 +518,16 @@ export default function App() {
           {view === 'exams' && (
             <ExamCenter
               initialLevel={examFocusLevel}
+              initialMode={examInitialMode}
+              modeNonce={examModeNonce}
               progress={progress}
+              onModeChange={setExamInitialMode}
               onRecordExamResult={handleRecordExamResult}
+              onRecordPracticeResult={(examId, scorePercent, details) =>
+                updateProgress((prev) =>
+                  recordPracticeExamAttempt(prev, examId, scorePercent, undefined, details)
+                )
+              }
               onOpenLevelCurriculum={(lvl) => {
                 setSelectedCurriculumLevel(lvl);
                 navigateTo('curriculum');
@@ -540,6 +586,13 @@ export default function App() {
               </button>
               <button
                 type="button"
+                onClick={() => navigateTo('vocabulary')}
+                className="hover:text-slate-900"
+              >
+                {uiStrings.footer.vocabulary}
+              </button>
+              <button
+                type="button"
                 onClick={() => navigateTo('speaking')}
                 className="hover:text-slate-900"
               >
@@ -547,7 +600,24 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => navigateTo('exams')}
+                onClick={() => {
+                  setExamFocusLevel(progress.activeLevel || 'beginner');
+                  setExamInitialMode('practice');
+                  setExamModeNonce((n) => n + 1);
+                  navigateTo('exams');
+                }}
+                className="hover:text-slate-900"
+              >
+                {uiStrings.footer.practice}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExamFocusLevel(progress.activeLevel || 'beginner');
+                  setExamInitialMode('gate');
+                  setExamModeNonce((n) => n + 1);
+                  navigateTo('exams');
+                }}
                 className="hover:text-slate-900"
               >
                 {uiStrings.footer.exams}
@@ -566,12 +636,19 @@ export default function App() {
 
         <SettingsModal
           open={settingsOpen}
+          progress={progress}
           learnerName={progress.learnerName}
           dailyGoalMinutes={progress.dailyGoalMinutes}
           selectedCountry={progress.selectedCountry}
           selectedLanguageName={progress.selectedLanguageName}
           onClose={() => setSettingsOpen(false)}
           onOpenLanguageSelector={() => setShowLanguagePicker(true)}
+          onOpenExams={() => {
+            setExamFocusLevel(progress.activeLevel || 'beginner');
+            setExamInitialMode('gate');
+            setExamModeNonce((n) => n + 1);
+            navigateTo('exams');
+          }}
           onUpdateProfile={(name, minutes) =>
             updateProgress((prev) => ({
               ...prev,

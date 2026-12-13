@@ -7,7 +7,14 @@ import {
   isBengaliLanguageName,
   isEnglishLanguageName,
 } from '../data/worldLanguages';
-import type { LevelId, SavedAppView, UserProgress } from '../types/learning';
+import type {
+  CategoryAccuracy,
+  ExamCategory,
+  LevelId,
+  SavedAppView,
+  SavedExamResultCard,
+  UserProgress,
+} from '../types/learning';
 import { createInitialProgress } from './progression';
 
 export const STORAGE_KEY = 'cyf_english_progress_v2';
@@ -19,6 +26,7 @@ const VALID_VIEWS = new Set<SavedAppView>([
   'roadmap',
   'curriculum',
   'lesson',
+  'vocabulary',
   'speaking',
   'exams',
   'certificate',
@@ -30,6 +38,66 @@ const VALID_LEVELS = new Set<LevelId>([
   'expert',
   'advanced',
 ]);
+
+const VALID_CATEGORIES = new Set<ExamCategory>([
+  'Grammar',
+  'Vocabulary',
+  'Structure',
+  'Comprehension',
+]);
+
+function sanitizeExamResultCards(raw: unknown): SavedExamResultCard[] {
+  if (!Array.isArray(raw)) return [];
+  const cards: SavedExamResultCard[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const c = item as Partial<SavedExamResultCard>;
+    const kind = c.kind === 'gate' || c.kind === 'practice' ? c.kind : null;
+    const levelId = c.levelId && VALID_LEVELS.has(c.levelId) ? c.levelId : null;
+    if (!kind || !levelId) continue;
+    if (typeof c.id !== 'string' || !c.id.trim()) continue;
+    if (typeof c.scorePercent !== 'number' || Number.isNaN(c.scorePercent)) continue;
+
+    const totalCount =
+      typeof c.totalCount === 'number' && c.totalCount > 0 ? c.totalCount : kind === 'gate' ? 12 : 5;
+    const correctCount =
+      typeof c.correctCount === 'number' && c.correctCount >= 0
+        ? c.correctCount
+        : Math.round((c.scorePercent / 100) * totalCount);
+
+    const categoryBreakdown: CategoryAccuracy[] | undefined = Array.isArray(c.categoryBreakdown)
+      ? c.categoryBreakdown
+          .filter(
+            (b): b is CategoryAccuracy =>
+              Boolean(b) &&
+              typeof b === 'object' &&
+              VALID_CATEGORIES.has((b as CategoryAccuracy).category) &&
+              typeof (b as CategoryAccuracy).correct === 'number' &&
+              typeof (b as CategoryAccuracy).total === 'number'
+          )
+      : undefined;
+
+    cards.push({
+      id: c.id,
+      kind,
+      levelId,
+      examId: typeof c.examId === 'string' && c.examId.trim() ? c.examId : `${kind}-${levelId}`,
+      title: typeof c.title === 'string' ? c.title : '',
+      attemptNumber:
+        typeof c.attemptNumber === 'number' && c.attemptNumber > 0 ? c.attemptNumber : 1,
+      scorePercent: Math.max(0, Math.min(100, Math.round(c.scorePercent))),
+      correctCount,
+      totalCount,
+      passed: typeof c.passed === 'boolean' ? c.passed : c.scorePercent >= 70,
+      attemptedAt:
+        typeof c.attemptedAt === 'string' && c.attemptedAt.trim()
+          ? c.attemptedAt
+          : new Date().toISOString(),
+      ...(categoryBreakdown && categoryBreakdown.length > 0 ? { categoryBreakdown } : {}),
+    });
+  }
+  return cards;
+}
 
 export function sanitizeProgress(raw: unknown): UserProgress {
   const base = createInitialProgress();
@@ -111,6 +179,32 @@ export function sanitizeProgress(raw: unknown): UserProgress {
       parsed.bestExamScores && typeof parsed.bestExamScores === 'object'
         ? parsed.bestExamScores
         : {},
+    examAttemptsByLevel:
+      parsed.examAttemptsByLevel && typeof parsed.examAttemptsByLevel === 'object'
+        ? parsed.examAttemptsByLevel
+        : {},
+    seenExamQuestionIds:
+      parsed.seenExamQuestionIds && typeof parsed.seenExamQuestionIds === 'object'
+        ? parsed.seenExamQuestionIds
+        : {},
+    practiceExamScores:
+      parsed.practiceExamScores && typeof parsed.practiceExamScores === 'object'
+        ? parsed.practiceExamScores
+        : {},
+    practiceExamAttempts:
+      parsed.practiceExamAttempts && typeof parsed.practiceExamAttempts === 'object'
+        ? parsed.practiceExamAttempts
+        : {},
+    examResultCards: sanitizeExamResultCards(parsed.examResultCards),
+    masteredVocabularyWords: Array.isArray(parsed.masteredVocabularyWords)
+      ? Array.from(
+          new Set(
+            parsed.masteredVocabularyWords
+              .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              .map((x) => x.trim().toLowerCase())
+          )
+        )
+      : [],
     xp: typeof parsed.xp === 'number' && parsed.xp >= 0 ? parsed.xp : 0,
     dailyHistory:
       parsed.dailyHistory && typeof parsed.dailyHistory === 'object'

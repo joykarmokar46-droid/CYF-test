@@ -14,7 +14,9 @@ export interface UiStrings {
     brand: string;
     roadmap: string;
     curriculum: string;
+    vocabulary: string;
     speaking: string;
+    practice: string;
     exams: string;
     certificate: string;
     continueLearning: string;
@@ -27,7 +29,9 @@ export interface UiStrings {
     languageLabel: string;
     roadmap: string;
     curriculum: string;
+    vocabulary: string;
     speaking: string;
+    practice: string;
     exams: string;
   };
   roadmap: {
@@ -202,6 +206,20 @@ export interface UiStrings {
     passPreviousGate: (pass: number) => string;
     startExamBtn: (shortLabel: string) => string;
     translatingExam: (langDisplay: string) => string;
+    tabGate: string;
+    tabPractice: string;
+    practiceHubTitle: string;
+    practiceHubSubtitle: string;
+    retakeNewQuestions: string;
+    attemptBadge: (attempt: number) => string;
+    newSetNotice: (attempt: number) => string;
+    levelPracticeCount: (shortLabel: string, done: number, total: number) => string;
+    practiceExamCardMeta: (num: number, globalNum: number, count: number) => string;
+    practiceSearchPlaceholder: string;
+    startPracticeBtn: string;
+    allPracticeExamsBack: string;
+    practicePassedBadge: (score: number) => string;
+    practiceRetryBadge: (score: number) => string;
   };
   speaking: {
     eyebrow: string;
@@ -270,6 +288,26 @@ export interface UiStrings {
     title: string;
     subtitle: string;
     close: string;
+    tabGeneral: string;
+    tabResultCards: string;
+    resultCardsSectionTitle: string;
+    resultCardsSectionDesc: string;
+    resultCardsCountBadge: (count: number) => string;
+    viewAllResultCardsBtn: string;
+    resultCardsEmptyTitle: string;
+    resultCardsEmptyDesc: string;
+    goToExamsBtn: string;
+    filterAllResults: string;
+    filterGateResults: string;
+    filterPracticeResults: string;
+    filterPassedResults: string;
+    statTotalCards: string;
+    statPassedCards: string;
+    statAverageScore: string;
+    gateExamBadge: string;
+    practiceExamBadge: string;
+    scoreQuestionsSummary: (correct: number, total: number) => string;
+    downloadCardBtn: string;
     languageSectionTitle: string;
     languageSectionDesc: string;
     currentLanguageLabel: string;
@@ -305,6 +343,46 @@ export interface UiStrings {
     noMatches: (query: string) => string;
     close: string;
   };
+  vocabulary: {
+    eyebrow: string;
+    title: string;
+    subtitle: string;
+    tabBrowse: string;
+    tabFlashcards: string;
+    tabQuiz: string;
+    allLevels: string;
+    searchPlaceholder: string;
+    allModules: string;
+    allPos: string;
+    statusAll: string;
+    statusToStudy: string;
+    statusMastered: string;
+    totalWordsLabel: string;
+    masteredCountLabel: string;
+    completionRateLabel: string;
+    listenWord: string;
+    listenExample: string;
+    markMastered: string;
+    masteredBadge: string;
+    openLesson: string;
+    lookUpMeaning: string;
+    cardProgress: (curr: number, total: number) => string;
+    flipShowMeaning: string;
+    flipHideMeaning: string;
+    prevCard: string;
+    nextCard: string;
+    shuffleDeck: string;
+    deckEmpty: string;
+    quizTitle: string;
+    quizSubtitle: string;
+    quizStartNew: string;
+    quizQuestionOf: (curr: number, total: number) => string;
+    quizScoreSummary: (right: number, total: number, pct: number) => string;
+    quizSubmit: (answered: number, total: number) => string;
+    quizRetake: string;
+    noMatches: (query: string) => string;
+    resetFilters: string;
+  };
   levels: Record<LevelId, LocalizedLevelText>;
   scenarioTitles: Record<LevelId, [string, string]>;
 }
@@ -314,7 +392,9 @@ export const EN_STRINGS: UiStrings = {
     brand: 'Create Your Future',
     roadmap: 'Roadmap',
     curriculum: 'Curriculum',
+    vocabulary: 'Vocabulary',
     speaking: 'Speaking Lab',
+    practice: 'Practice',
     exams: 'Exams',
     certificate: 'Certificate',
     continueLearning: 'Continue Learning',
@@ -327,7 +407,9 @@ export const EN_STRINGS: UiStrings = {
     languageLabel: 'Language:',
     roadmap: 'Roadmap',
     curriculum: 'Curriculum',
+    vocabulary: 'Vocabulary',
     speaking: 'Speaking Lab',
+    practice: 'Practice',
     exams: 'Gate Exams',
   },
   roadmap: {
@@ -512,6 +594,23 @@ export const EN_STRINGS: UiStrings = {
     passPreviousGate: (pass) => `Pass previous gate (${pass}%) to unlock`,
     startExamBtn: (shortLabel) => `Start ${shortLabel} Exam`,
     translatingExam: (langDisplay) => `Translating exam questions & explanations into ${langDisplay}...`,
+    tabGate: 'Gate Exams (4)',
+    tabPractice: '400 Practice Exams',
+    practiceHubTitle: '400 Practice Exams · 100 per Level',
+    practiceHubSubtitle:
+      'Practice freely across 100 dedicated exams per stage (400 total). Whenever you score below 70% and retake an exam, you get fresh questions.',
+    retakeNewQuestions: 'Retake with New Questions',
+    attemptBadge: (attempt) => `Attempt #${attempt}`,
+    newSetNotice: (attempt) =>
+      `Attempt #${attempt} · Fresh non-repeating questions loaded for this attempt.`,
+    levelPracticeCount: (shortLabel, done, total) => `${shortLabel} · ${done}/${total} Passed`,
+    practiceExamCardMeta: (num, globalNum, count) =>
+      `Practice Exam #${num} · #${globalNum}/400 · ${count} Questions`,
+    practiceSearchPlaceholder: 'Search all 100 practice exams in this level...',
+    startPracticeBtn: 'Start Practice',
+    allPracticeExamsBack: 'All 400 Practice Exams',
+    practicePassedBadge: (score) => `Passed ${score}%`,
+    practiceRetryBadge: (score) => `Best ${score}% · Retry`,
   },
   speaking: {
     eyebrow: 'AI Voice & Fluency Studio · Real-Time Conversation + Pronunciation Feedback',
@@ -583,8 +682,28 @@ export const EN_STRINGS: UiStrings = {
   },
   settings: {
     title: 'Academy Settings',
-    subtitle: 'Manage your mother language, learner profile, daily study goal, or start a fresh preview.',
+    subtitle: 'Manage your mother language, learner profile, daily study goal, or view all exam result cards.',
     close: 'Close settings',
+    tabGeneral: 'Preferences',
+    tabResultCards: 'Exam Result Cards',
+    resultCardsSectionTitle: 'All Exam Result Cards',
+    resultCardsSectionDesc: 'Every score card you earn from Gate Examinations and Practice Exams is stored here with score breakdowns and PNG export.',
+    resultCardsCountBadge: (count) => (count === 1 ? '1 Result Card' : `${count} Result Cards`),
+    viewAllResultCardsBtn: 'View All Exam Result Cards',
+    resultCardsEmptyTitle: 'No Exam Result Cards Yet',
+    resultCardsEmptyDesc: 'Complete any Gate Exam or Practice Exam to receive your official CYF score card here.',
+    goToExamsBtn: 'Go to Exams',
+    filterAllResults: 'All Results',
+    filterGateResults: 'Gate Exams',
+    filterPracticeResults: 'Practice Exams',
+    filterPassedResults: 'Passed (70%+)',
+    statTotalCards: 'Total Result Cards',
+    statPassedCards: 'Passed (70%+)',
+    statAverageScore: 'Average Score',
+    gateExamBadge: 'Gate Exam',
+    practiceExamBadge: 'Practice Exam',
+    scoreQuestionsSummary: (correct, total) => `${correct} / ${total} accurate`,
+    downloadCardBtn: 'Download Card (PNG)',
     languageSectionTitle: 'Country & Mother Language',
     languageSectionDesc: 'Switch between any of the 195 countries and languages to translate the entire platform.',
     currentLanguageLabel: 'Active Language:',
@@ -622,6 +741,47 @@ export const EN_STRINGS: UiStrings = {
     countriesCount: (shown, total) => `${shown} / ${total} countries`,
     noMatches: (query) => `No countries or languages matched "${query}".`,
     close: 'Close language selector',
+  },
+  vocabulary: {
+    eyebrow: 'CYF Master Lexicon · 400 Lessons · IPA & Native Meanings',
+    title: 'Interactive Vocabulary Studio',
+    subtitle:
+      'Browse, hear, flashcard-drill, and quiz every essential English word from Beginner to Advanced Professional, with instant mother-language lookup.',
+    tabBrowse: 'Word Bank',
+    tabFlashcards: 'Flashcards',
+    tabQuiz: 'Word Quiz',
+    allLevels: 'All Levels',
+    searchPlaceholder: 'Search words, meanings, examples, or lessons...',
+    allModules: 'All 10 Modules',
+    allPos: 'All Word Types',
+    statusAll: 'All Words',
+    statusToStudy: 'To Study',
+    statusMastered: 'Mastered',
+    totalWordsLabel: 'Words in View',
+    masteredCountLabel: 'Mastered Words',
+    completionRateLabel: 'Vocabulary Mastery',
+    listenWord: 'Listen Word',
+    listenExample: 'Hear Example',
+    markMastered: 'Mark Mastered',
+    masteredBadge: 'Mastered',
+    openLesson: 'Open Lesson',
+    lookUpMeaning: 'Look Up Meaning',
+    cardProgress: (curr, total) => `Card ${curr} of ${total}`,
+    flipShowMeaning: 'Show Meaning & Example',
+    flipHideMeaning: 'Hide Meaning',
+    prevCard: 'Previous Card',
+    nextCard: 'Next Card',
+    shuffleDeck: 'Shuffle Deck',
+    deckEmpty: 'No vocabulary cards match your current filters.',
+    quizTitle: 'Vocabulary Mastery Quiz',
+    quizSubtitle: 'Match each English word with its accurate meaning. Correct answers mark words mastered.',
+    quizStartNew: 'New 10-Word Quiz',
+    quizQuestionOf: (curr, total) => `Word ${curr} of ${total}`,
+    quizScoreSummary: (right, total, pct) => `Score: ${right} / ${total} (${pct}%)`,
+    quizSubmit: (answered, total) => `Submit Quiz (${answered}/${total})`,
+    quizRetake: 'Try New Words',
+    noMatches: (query) => `No vocabulary words matched "${query}".`,
+    resetFilters: 'Reset filters',
   },
   levels: {
     beginner: {
@@ -694,7 +854,9 @@ export const BN_STRINGS: UiStrings = {
     brand: 'Create Your Future',
     roadmap: 'রোডম্যাপ',
     curriculum: 'পাঠ্যক্রম',
+    vocabulary: 'ভোকাবুলারি',
     speaking: 'স্পিকিং ল্যাব',
+    practice: 'অনুশীলন',
     exams: 'পরীক্ষা',
     certificate: 'সার্টিফিকেট',
     continueLearning: 'পড়া চালিয়ে যান',
@@ -707,7 +869,9 @@ export const BN_STRINGS: UiStrings = {
     languageLabel: 'ভাষা:',
     roadmap: 'রোডম্যাপ',
     curriculum: 'পাঠ্যক্রম',
+    vocabulary: 'ভোকাবুলারি',
     speaking: 'স্পিকিং ল্যাব',
+    practice: 'অনুশীলন',
     exams: 'গেট পরীক্ষা',
   },
   roadmap: {
@@ -891,6 +1055,23 @@ export const BN_STRINGS: UiStrings = {
     passPreviousGate: (pass) => `আনলক করতে আগের গেট পরীক্ষায় ${pass}% পান`,
     startExamBtn: (shortLabel) => `${shortLabel} পরীক্ষা শুরু করুন`,
     translatingExam: () => 'পরীক্ষার প্রশ্ন ও ব্যাখ্যা বাংলায় প্রস্তুত করা হচ্ছে...',
+    tabGate: 'গেট পরীক্ষাসমূহ (৪)',
+    tabPractice: '৪০০টি অনুশীলন পরীক্ষা',
+    practiceHubTitle: '৪০০টি অনুশীলন পরীক্ষা · প্রতি লেভেলে ১০০টি',
+    practiceHubSubtitle:
+      'প্রতিটি ধাপের জন্য ১০০টি করে মোট ৪০০টি অনুশীলন পরীক্ষা দিন। ৭০%-এর কম পেলে পুনরায় চেষ্টা করার সময় প্রতিবার নতুন প্রশ্ন পাবেন।',
+    retakeNewQuestions: 'নতুন প্রশ্নে পুনরায় পরীক্ষা দিন',
+    attemptBadge: (attempt) => `প্রচেষ্টা #${attempt}`,
+    newSetNotice: (attempt) =>
+      `প্রচেষ্টা #${attempt} · আপনার জন্য নতুন প্রশ্নপত্র লোড করা হয়েছে।`,
+    levelPracticeCount: (shortLabel, done, total) => `${shortLabel} · ${done}/${total} উত্তীর্ণ`,
+    practiceExamCardMeta: (num, globalNum, count) =>
+      `অনুশীলন পরীক্ষা #${num} · #${globalNum}/৪০০ · ${count}টি প্রশ্ন`,
+    practiceSearchPlaceholder: 'এই লেভেলের ১০০টি অনুশীলন পরীক্ষা খুঁজুন...',
+    startPracticeBtn: 'অনুশীলন শুরু করুন',
+    allPracticeExamsBack: 'সব ৪০০টি অনুশীলন পরীক্ষা',
+    practicePassedBadge: (score) => `উত্তীর্ণ ${score}%`,
+    practiceRetryBadge: (score) => `সর্বোচ্চ ${score}% · পুনরায় দিন`,
   },
   speaking: {
     eyebrow: 'AI ভয়েস ও ফ্লুয়েন্সি স্টুডিও · লাইভ ইংরেজি কথোপকথন ও উচ্চারণ কোচিং',
@@ -963,8 +1144,28 @@ export const BN_STRINGS: UiStrings = {
   },
   settings: {
     title: 'একাডেমি সেটিংস',
-    subtitle: 'আপনার দেশ ও মাতৃভাষা পরিবর্তন করুন, প্রোফাইল আপডেট করুন অথবা নতুন করে শুরু করুন।',
+    subtitle: 'দেশ ও মাতৃভাষা পরিবর্তন করুন, প্রোফাইল আপডেট করুন অথবা আপনার সব পরীক্ষার রেজাল্ট কার্ড দেখুন।',
     close: 'সেটিংস বন্ধ করুন',
+    tabGeneral: 'সেটিংস',
+    tabResultCards: 'পরীক্ষার রেজাল্ট কার্ড',
+    resultCardsSectionTitle: 'সব পরীক্ষার রেজাল্ট কার্ড',
+    resultCardsSectionDesc: 'গেট পরীক্ষা ও অনুশীলন পরীক্ষায় অর্জিত প্রতিটি রেজাল্ট কার্ড ও বিস্তারিত স্কোর এখানে সংরক্ষিত থাকে।',
+    resultCardsCountBadge: (count) => `${count}টি রেজাল্ট কার্ড`,
+    viewAllResultCardsBtn: 'সব রেজাল্ট কার্ড দেখুন',
+    resultCardsEmptyTitle: 'এখনো কোনো পরীক্ষার রেজাল্ট কার্ড নেই',
+    resultCardsEmptyDesc: 'গেট পরীক্ষা বা অনুশীলন পরীক্ষা সম্পন্ন করলে আপনার অফিশিয়াল CYF রেজাল্ট কার্ড এখানে দেখা যাবে।',
+    goToExamsBtn: 'পরীক্ষায় যান',
+    filterAllResults: 'সব ফলাফল',
+    filterGateResults: 'গেট পরীক্ষা',
+    filterPracticeResults: 'অনুশীলন পরীক্ষা',
+    filterPassedResults: 'উত্তীর্ণ (৭০%+)',
+    statTotalCards: 'মোট রেজাল্ট কার্ড',
+    statPassedCards: 'উত্তীর্ণ (৭০%+)',
+    statAverageScore: 'গড় স্কোর',
+    gateExamBadge: 'গেট পরীক্ষা',
+    practiceExamBadge: 'অনুশীলন পরীক্ষা',
+    scoreQuestionsSummary: (correct, total) => `${total}টির মধ্যে ${correct}টি সঠিক`,
+    downloadCardBtn: 'কার্ড ডাউনলোড (PNG)',
     languageSectionTitle: 'দেশ ও মাতৃভাষা',
     languageSectionDesc: 'সম্পূর্ণ প্ল্যাটফর্ম অনুবাদ করতে ১৯৫টি দেশের যেকোনো ভাষা বেছে নিন।',
     currentLanguageLabel: 'বর্তমান ভাষা:',
@@ -1002,6 +1203,47 @@ export const BN_STRINGS: UiStrings = {
     countriesCount: (shown, total) => `${shown} / ${total}টি দেশ`,
     noMatches: (query) => `"${query}" এর সাথে কোনো দেশ বা ভাষা মেলেনি।`,
     close: 'ভাষা নির্বাচন বন্ধ করুন',
+  },
+  vocabulary: {
+    eyebrow: 'CYF সম্পূর্ণ শব্দভান্ডার · ৪০০টি পাঠ · IPA ও বাংলা অর্থ',
+    title: 'ইন্টারেক্টিভ ভোকাবুলারি স্টুডিও',
+    subtitle:
+      'বিগিনার থেকে অ্যাডভান্সড প্রফেশনাল পর্যন্ত প্রতিটি ইংরেজি শব্দ খুঁজুন, উচ্চারণ শুনুন, ফ্ল্যাশকার্ডে অনুশীলন করুন এবং শব্দ-কুইজ দিন।',
+    tabBrowse: 'শব্দভান্ডার',
+    tabFlashcards: 'ফ্ল্যাশকার্ড',
+    tabQuiz: 'শব্দ কুইজ',
+    allLevels: 'সব লেভেল',
+    searchPlaceholder: 'ইংরেজি শব্দ, অর্থ, উদাহরণ বা পাঠ খুঁজুন...',
+    allModules: 'সব ১০টি মডিউল',
+    allPos: 'সব পদ (Part of Speech)',
+    statusAll: 'সব শব্দ',
+    statusToStudy: 'শেখার বাকি',
+    statusMastered: 'আয়ত্ত করা',
+    totalWordsLabel: 'মোট শব্দ',
+    masteredCountLabel: 'আয়ত্ত হয়েছে',
+    completionRateLabel: 'শব্দভান্ডার অগ্রগতি',
+    listenWord: 'শব্দ শুনুন',
+    listenExample: 'উদাহরণ শুনুন',
+    markMastered: 'আয়ত্ত চিহ্নিত করুন',
+    masteredBadge: 'আয়ত্ত হয়েছে',
+    openLesson: 'পাঠে যান',
+    lookUpMeaning: 'অর্থ দেখুন',
+    cardProgress: (curr, total) => `কার্ড ${curr} / ${total}`,
+    flipShowMeaning: 'অর্থ ও উদাহরণ দেখুন',
+    flipHideMeaning: 'অর্থ লুকান',
+    prevCard: 'আগের কার্ড',
+    nextCard: 'পরের কার্ড',
+    shuffleDeck: 'কার্ড এলোমেলো করুন',
+    deckEmpty: 'এই ফিল্টারে কোনো ভোকাবুলারি কার্ড পাওয়া যায়নি।',
+    quizTitle: 'ভোকাবুলারি দক্ষতা কুইজ',
+    quizSubtitle: 'প্রতিটি ইংরেজি শব্দের সঠিক অর্থ বেছে নিন। সঠিক উত্তর দিলে শব্দটি আয়ত্ত হিসেবে যুক্ত হবে।',
+    quizStartNew: 'নতুন ১০ শব্দের কুইজ',
+    quizQuestionOf: (curr, total) => `শব্দ ${curr} / ${total}`,
+    quizScoreSummary: (right, total, pct) => `স্কোর: ${right} / ${total} (${pct}%)`,
+    quizSubmit: (answered, total) => `কুইজ জমা দিন (${answered}/${total})`,
+    quizRetake: 'নতুন শব্দ দিয়ে চেষ্টা করুন',
+    noMatches: (query) => `"${query}" এর সাথে কোনো শব্দ মেলেনি।`,
+    resetFilters: 'ফিল্টার রিসেট করুন',
   },
   levels: {
     beginner: {

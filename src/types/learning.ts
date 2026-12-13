@@ -6,6 +6,7 @@ export type SavedAppView =
   | 'roadmap'
   | 'curriculum'
   | 'lesson'
+  | 'vocabulary'
   | 'speaking'
   | 'exams'
   | 'certificate';
@@ -87,6 +88,30 @@ export interface ExamQuestion {
   explanation: string;
 }
 
+export type ExamCategory = ExamQuestion['category'];
+
+export interface CategoryAccuracy {
+  category: ExamCategory;
+  correct: number;
+  total: number;
+}
+
+export interface SavedExamResultCard {
+  id: string;
+  kind: 'gate' | 'practice';
+  levelId: LevelId;
+  examId: string;
+  title: string;
+  attemptNumber: number;
+  scorePercent: number;
+  correctCount: number;
+  totalCount: number;
+  passed: boolean;
+  attemptedAt: string;
+  categoryBreakdown?: CategoryAccuracy[];
+  isBackfilled?: boolean;
+}
+
 export interface ExamAttemptResult {
   levelId: LevelId;
   scorePercent: number;
@@ -102,6 +127,31 @@ export interface ExamAttemptResult {
     isCorrect: boolean;
     explanation: string;
   }[];
+}
+
+export interface PracticeExam {
+  id: string;
+  levelId: LevelId;
+  examNumber: number;
+  globalNumber: number;
+  moduleIndex: number;
+  moduleTitle: string;
+  title: string;
+  objective: string;
+  lessonId: string;
+  questions: ExamQuestion[];
+}
+
+export interface PracticeExamSummary {
+  id: string;
+  levelId: LevelId;
+  examNumber: number;
+  globalNumber: number;
+  moduleIndex: number;
+  moduleTitle: string;
+  title: string;
+  objective: string;
+  lessonId: string;
 }
 
 export interface DailyActivity {
@@ -123,6 +173,12 @@ export interface UserProgress {
   completedLessonIds: string[];
   bestExamScores: Partial<Record<LevelId, number>>;
   passedExams: LevelId[];
+  examAttemptsByLevel: Partial<Record<LevelId, number>>;
+  seenExamQuestionIds: Partial<Record<LevelId, string[]>>;
+  practiceExamScores: Record<string, number>;
+  practiceExamAttempts: Record<string, number>;
+  examResultCards: SavedExamResultCard[];
+  masteredVocabularyWords: string[];
   xp: number;
   dailyHistory: Record<string, DailyActivity>;
   certificateId: string | null;

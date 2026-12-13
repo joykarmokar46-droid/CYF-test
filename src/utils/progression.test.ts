@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { formatVerificationCode } from './resultCardExport';
 import {
   ALL_LESSONS,
   CURRICULUM_BY_LEVEL,
@@ -27,7 +28,18 @@ import {
 import { getBuiltinWorldUiPack } from '../data/worldUiPacks';
 import { getLocalBengaliMeaning } from '../data/bengaliVocabDict';
 import { BN_STRINGS, EN_STRINGS } from '../data/i18n';
-import { LEVEL_EXAMS } from '../data/exams';
+import {
+  getLevelExamPool,
+  LEVEL_EXAMS,
+  selectExamQuestionsForAttempt,
+} from '../data/exams';
+import {
+  getAllPracticeExamSummaries,
+  getPracticeExam,
+  getPracticeExamSummaries,
+  PRACTICE_EXAMS_PER_LEVEL,
+  TOTAL_PRACTICE_EXAMS,
+} from '../data/practiceExams';
 import {
   buildCurriculumBatchItems,
   buildExamBatchItems,
@@ -40,18 +52,29 @@ import {
 import { sanitizeProgress } from './deviceStorage';
 import { EN_UI_TEMPLATE, getImmediateUiStrings, hydrateUiStrings } from './uiTranslator';
 import {
+  buildVocabularyQuiz,
+  filterVocabularyEntries,
+  getAllVocabularyEntries,
+  getVocabularyForLevel,
+} from '../data/vocabularyCatalog';
+import {
   calculateStreak,
   createInitialProgress,
   evaluateExam,
+  getAllExamResultCards,
   getLast7DaysActivity,
   getNextRecommendedLessonId,
+  getResultCardStats,
   getResumeLessonId,
   isCourseCompleted,
   isLevelUnlocked,
   PASS_THRESHOLD,
   recordExamAttempt,
   recordLessonCompletion,
+  recordPracticeExamAttempt,
   recordSpeakingPractice,
+  recordVocabularyQuizCompletion,
+  toggleVocabularyWordMastered,
 } from './progression';
 
 test('curriculum contains exactly 100 distinct lessons per level (400 total)', () => {
@@ -598,7 +621,223 @@ test('Live Server compatibility: local speech fallback, relative assets, and sta
   assert.ok(fs.existsSync(path.join(rootDir, 'static-app', 'app.css')));
 });
 
+test('gate exam questions rotate with zero repeats across <70% retakes', () => {
+  for (const level of ['beginner', 'intermediate', 'expert', 'advanced'] as const) {
+    const pool = getLevelExamPool(level);
+    assert.ok(pool.length >= 200, `${level} pool should have >= 200 unique questions`);
+  }
 
+  let progress = createInitialProgress('Retake Learner');
+  const seenSoFar = new Set<string>();
+  let prevIds = new Set<string>();
 
+  // Simulate 10 consecutive failed (<70%) attempts: zero questions may repeat across attempts 1..10
+  for (let attempt = 1; attempt <= 10; attempt += 1) {
+    const questions = selectExamQuestionsForAttempt(
+      'beginner',
+      attempt,
+      progress.seenExamQuestionIds.beginner ?? [],
+      12
+    );
+    assert.equal(questions.length, 12);
 
+    const currentIds = new Set<string>();
+    for (const q of questions) {
+      assert.equal(q.options.length, 4);
+      assert.equal(new Set(q.options).size, 4);
+      assert.ok(q.correctIndex >= 0 && q.correctIndex < 4);
+      assert.equal(seenSoFar.has(q.id), false, `Question ${q.id} repeated on attempt ${attempt}`);
+      assert.equal(prevIds.has(q.id), false);
+      seenSoFar.add(q.id);
+      currentIds.add(q.id);
+    }
 
+    // Answer only 4/12 correctly (33% < 70%)
+    const failAnswers: Record<string, number> = {};
+    questions.forEach((q, idx) => {
+      failAnswers[q.id] = idx < 4 ? q.correctIndex : (q.correctIndex + 1) % 4;
+    });
+    const res = evaluateExam('beginner', questions, failAnswers);
+    assert.equal(res.passed, false);
+    assert.ok(res.scorePercent < PASS_THRESHOLD);
+
+    progress = recordExamAttempt(progress, res, '2026-12-13');
+    assert.equal(progress.examAttemptsByLevel.beginner, attempt);
+    prevIds = currentIds;
+  }
+
+  // Even after exhausting the 212-question pool (attempt 19), questions differ from attempt 18
+  const fullSeen = getLevelExamPool('beginner').map((q) => q.id);
+  const recycled = selectExamQuestionsForAttempt('beginner', 19, fullSeen, 12);
+  const lastTail = new Set(fullSeen.slice(-12));
+  assert.equal(recycled.length, 12);
+  assert.equal(
+    recycled.some((q) => lastTail.has(q.id)),
+    false
+  );
+});
+
+test('practice hub provides 400 distinct practice exams (100 per level) with rotating retakes', () => {
+  const all = getAllPracticeExamSummaries();
+  assert.equal(TOTAL_PRACTICE_EXAMS, 400);
+  assert.equal(PRACTICE_EXAMS_PER_LEVEL, 100);
+  assert.equal(all.length, 400);
+
+  const uniqueIds = new Set(all.map((e) => e.id));
+  assert.equal(uniqueIds.size, 400);
+
+  for (const level of ['beginner', 'intermediate', 'expert', 'advanced'] as const) {
+    const levelSummaries = getPracticeExamSummaries(level);
+    assert.equal(levelSummaries.length, 100);
+
+    for (const num of [1, 50, 100]) {
+      const attempt1 = getPracticeExam(level, num, 1);
+      const attempt2 = getPracticeExam(level, num, 2);
+      assert.equal(attempt1.questions.length, 5);
+      assert.equal(attempt2.questions.length, 5);
+
+      for (const q of [...attempt1.questions, ...attempt2.questions]) {
+        assert.equal(q.options.length, 4);
+        assert.equal(new Set(q.options).size, 4);
+        assert.ok(q.correctIndex >= 0 && q.correctIndex < 4);
+      }
+
+      // Retake questions change prompts/selection compared to attempt 1
+      assert.notDeepEqual(
+        attempt1.questions.map((q) => q.prompt),
+        attempt2.questions.map((q) => q.prompt)
+      );
+    }
+  }
+
+  let progress = createInitialProgress('Practice Learner');
+  progress = recordPracticeExamAttempt(progress, 'intermediate-practice-42', 60, '2026-12-13');
+  progress = recordPracticeExamAttempt(progress, 'intermediate-practice-42', 80, '2026-12-13');
+  assert.equal(progress.practiceExamScores['intermediate-practice-42'], 80);
+  assert.equal(progress.practiceExamAttempts['intermediate-practice-42'], 2);
+
+  const restored = sanitizeProgress(JSON.parse(JSON.stringify(progress)));
+  assert.equal(restored.practiceExamScores['intermediate-practice-42'], 80);
+  assert.equal(restored.practiceExamAttempts['intermediate-practice-42'], 2);
+});
+
+test('vocabulary catalog aggregates 4 levels, supports filtering/quiz rotation, and persists mastery', () => {
+  const all = getAllVocabularyEntries();
+  assert.ok(all.length >= 600, `Expected rich catalog, got ${all.length}`);
+
+  for (const level of ['beginner', 'intermediate', 'expert', 'advanced'] as const) {
+    const entries = getVocabularyForLevel(level);
+    assert.ok(entries.length >= 150, `${level} should have >= 150 unique words`);
+  }
+
+  const beg = getVocabularyForLevel('beginner');
+  const firstWord = beg[0].word;
+  const searchMatches = filterVocabularyEntries(beg, { query: firstWord });
+  assert.ok(searchMatches.some((e) => e.word === firstWord));
+
+  const quiz1 = buildVocabularyQuiz('beginner', 1, 10);
+  const quiz2 = buildVocabularyQuiz('beginner', 2, 10);
+  assert.equal(quiz1.length, 10);
+  assert.equal(quiz2.length, 10);
+  for (const q of [...quiz1, ...quiz2]) {
+    assert.equal(q.options.length, 4);
+    assert.equal(new Set(q.options).size, 4);
+    assert.ok(q.correctIndex >= 0 && q.correctIndex < 4);
+  }
+  assert.notDeepEqual(
+    quiz1.map((q) => q.word),
+    quiz2.map((q) => q.word)
+  );
+
+  let progress = createInitialProgress('Vocab Learner');
+  progress.lastView = 'vocabulary';
+  progress = toggleVocabularyWordMastered(progress, firstWord, '2026-12-13');
+  assert.equal(progress.masteredVocabularyWords.includes(firstWord.toLowerCase()), true);
+  assert.equal(progress.xp, 5);
+
+  progress = recordVocabularyQuizCompletion(
+    progress,
+    [quiz1[1].word, quiz1[2].word],
+    2,
+    '2026-12-13'
+  );
+  assert.equal(progress.xp, 15);
+  assert.equal(progress.masteredVocabularyWords.length >= 3, true);
+
+  const restored = sanitizeProgress(JSON.parse(JSON.stringify(progress)));
+  assert.equal(restored.lastView, 'vocabulary');
+  assert.equal(restored.masteredVocabularyWords.includes(firstWord.toLowerCase()), true);
+
+  for (const lang of ['English', 'Bengali', 'Hindi', 'Urdu', 'Arabic', 'Japanese', 'Spanish'] as const) {
+    const { strings } = getImmediateUiStrings(lang);
+    assert.ok(strings.nav.vocabulary.trim().length > 0);
+    assert.ok(strings.nav.practice.trim().length > 0);
+  }
+});
+
+test('exam result cards record every gate & practice attempt, backfill legacy scores, and persist across restarts', () => {
+  let progress = createInitialProgress('Result Card Learner');
+  const begQuestions = LEVEL_EXAMS.beginner;
+  const passAnswers: Record<string, number> = {};
+  begQuestions.forEach((q, idx) => {
+    passAnswers[q.id] = idx < 10 ? q.correctIndex : (q.correctIndex + 1) % 4;
+  });
+
+  const gateRes = evaluateExam('beginner', begQuestions, passAnswers, '2026-12-13T10:00:00.000Z');
+  progress = recordExamAttempt(progress, gateRes, '2026-12-13');
+  progress = recordPracticeExamAttempt(
+    progress,
+    'beginner-practice-3',
+    80,
+    '2026-12-13',
+    {
+      correctCount: 4,
+      totalCount: 5,
+      title: '#3 · Everyday Greetings & Introductions',
+      attemptedAt: '2026-12-13T10:05:00.000Z',
+    }
+  );
+
+  const cards = getAllExamResultCards(progress);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].kind, 'practice');
+  assert.equal(cards[0].scorePercent, 80);
+  assert.equal(cards[0].correctCount, 4);
+  assert.equal(cards[0].totalCount, 5);
+  assert.equal(cards[1].kind, 'gate');
+  assert.equal(cards[1].scorePercent, 83);
+  assert.ok((cards[1].categoryBreakdown?.length ?? 0) >= 1);
+
+  const stats = getResultCardStats(cards);
+  assert.equal(stats.totalCards, 2);
+  assert.equal(stats.passedCount, 2);
+  assert.equal(stats.averageScore, 82);
+
+  // Persistence across restarts
+  const restored = sanitizeProgress(JSON.parse(JSON.stringify(progress)));
+  assert.equal(getAllExamResultCards(restored).length, 2);
+
+  // Legacy score backfilling when examResultCards array was empty
+  const legacyProgress = createInitialProgress('Legacy Learner');
+  legacyProgress.bestExamScores.beginner = 92;
+  legacyProgress.passedExams = ['beginner'];
+  legacyProgress.practiceExamScores['beginner-practice-1'] = 60;
+  const backfilled = getAllExamResultCards(legacyProgress);
+  assert.equal(backfilled.length, 2);
+  assert.ok(backfilled.some((c) => c.kind === 'gate' && c.scorePercent === 92 && c.isBackfilled));
+  assert.ok(backfilled.some((c) => c.kind === 'practice' && c.scorePercent === 60 && c.isBackfilled));
+
+  for (const lang of ['English', 'Bengali', 'Hindi', 'Urdu', 'Arabic', 'Japanese', 'Spanish'] as const) {
+    const { strings } = getImmediateUiStrings(lang);
+    assert.ok(strings.settings.tabResultCards.trim().length > 0);
+    assert.ok(strings.settings.downloadCardBtn.trim().length > 0);
+  }
+
+  const codeA = formatVerificationCode(cards[0]);
+  const codeA2 = formatVerificationCode(cards[0]);
+  const codeB = formatVerificationCode(cards[1]);
+  assert.equal(codeA, codeA2);
+  assert.notEqual(codeA, codeB);
+  assert.match(codeA, /^CYF-BEG-P1-[0-9A-F]{6}$/);
+  assert.match(codeB, /^CYF-BEG-G1-[0-9A-F]{6}$/);
+});

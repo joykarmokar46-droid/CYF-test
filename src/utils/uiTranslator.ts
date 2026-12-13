@@ -365,7 +365,16 @@ export function hydrateUiStrings(rawMap: Record<string, string>): UiStrings {
       brand: s('nav.brand'),
       roadmap: s('nav.roadmap'),
       curriculum: s('nav.curriculum'),
+      vocabulary:
+        rawMap['nav.vocabulary'] ||
+        s('lesson.tabs.vocabulary').replace(/^[0-9.\s]+/, '').split(/[&·]/)[0].trim() ||
+        'Vocabulary',
       speaking: s('nav.speaking'),
+      practice:
+        rawMap['nav.practice'] ||
+        s('lesson.tabs.practice').replace(/^[0-9.\s]+/, '').split(/[&·]/)[1]?.trim() ||
+        s('lesson.tabs.practice').replace(/^[0-9.\s]+/, '').trim() ||
+        'Practice',
       exams: s('nav.exams'),
       certificate: s('nav.certificate'),
       continueLearning: s('nav.continueLearning'),
@@ -378,7 +387,16 @@ export function hydrateUiStrings(rawMap: Record<string, string>): UiStrings {
       languageLabel: s('footer.languageLabel'),
       roadmap: s('footer.roadmap'),
       curriculum: s('footer.curriculum'),
+      vocabulary:
+        rawMap['footer.vocabulary'] ||
+        rawMap['nav.vocabulary'] ||
+        s('lesson.tabs.vocabulary').replace(/^[0-9.\s]+/, '').split(/[&·]/)[0].trim() ||
+        'Vocabulary',
       speaking: s('footer.speaking'),
+      practice:
+        rawMap['footer.practice'] ||
+        rawMap['nav.practice'] ||
+        s('exams.tabPractice'),
       exams: s('footer.exams'),
     },
     roadmap: {
@@ -563,6 +581,47 @@ export function hydrateUiStrings(rawMap: Record<string, string>): UiStrings {
       passPreviousGate: (pass) => fmt(s('exams.passPreviousGate'), pass),
       startExamBtn: (shortLabel) => fmt(s('exams.startExamBtn'), shortLabel),
       translatingExam: (langDisplay) => fmt(s('exams.translatingExam'), langDisplay),
+      tabGate: rawMap['exams.tabGate'] || `${s('nav.exams')} (4)`,
+      tabPractice: rawMap['exams.tabPractice'] || `400 · ${s('nav.exams')}`,
+      practiceHubTitle:
+        rawMap['exams.practiceHubTitle'] ||
+        `400 ${s('nav.exams')} · 100 / ${s('speaking.levelLabel').replace(/[:：]/g, '').trim()}`,
+      practiceHubSubtitle:
+        rawMap['exams.practiceHubSubtitle'] ||
+        EN_STRINGS.exams.practiceHubSubtitle,
+      retakeNewQuestions:
+        rawMap['exams.retakeNewQuestions'] || s('exams.retakeExam'),
+      attemptBadge: (attempt) =>
+        rawMap['exams.attemptBadge']
+          ? fmt(rawMap['exams.attemptBadge'], attempt)
+          : `#${attempt}`,
+      newSetNotice: (attempt) =>
+        rawMap['exams.newSetNotice']
+          ? fmt(rawMap['exams.newSetNotice'], attempt)
+          : `#${attempt} · ${EN_STRINGS.exams.newSetNotice(attempt)}`,
+      levelPracticeCount: (shortLabel, done, total) =>
+        rawMap['exams.levelPracticeCount']
+          ? fmt(rawMap['exams.levelPracticeCount'], shortLabel, done, total)
+          : `${shortLabel} · ${done}/${total} ${s('exams.passedTag')}`,
+      practiceExamCardMeta: (num, globalNum, count) =>
+        rawMap['exams.practiceExamCardMeta']
+          ? fmt(rawMap['exams.practiceExamCardMeta'], num, globalNum, count)
+          : `${s('nav.exams')} #${num} · #${globalNum}/400 · ${count}`,
+      practiceSearchPlaceholder:
+        rawMap['exams.practiceSearchPlaceholder'] ||
+        `100 ${s('nav.exams')}...`,
+      startPracticeBtn:
+        rawMap['exams.startPracticeBtn'] || s('curriculum.startLesson'),
+      allPracticeExamsBack:
+        rawMap['exams.allPracticeExamsBack'] || `400 · ${s('nav.exams')}`,
+      practicePassedBadge: (score) =>
+        rawMap['exams.practicePassedBadge']
+          ? fmt(rawMap['exams.practicePassedBadge'], score)
+          : `${s('exams.passedTag')} ${score}%`,
+      practiceRetryBadge: (score) =>
+        rawMap['exams.practiceRetryBadge']
+          ? fmt(rawMap['exams.practiceRetryBadge'], score)
+          : `${score}% · ${s('exams.retakeExam')}`,
     },
     speaking: {
       eyebrow: s('speaking.eyebrow'),
@@ -635,6 +694,46 @@ export function hydrateUiStrings(rawMap: Record<string, string>): UiStrings {
       title: s('settings.title'),
       subtitle: s('settings.subtitle'),
       close: s('settings.close'),
+      tabGeneral: rawMap['settings.tabGeneral'] || s('nav.settings'),
+      tabResultCards:
+        rawMap['settings.tabResultCards'] ||
+        `${s('nav.exams')} · ${s('exams.finalScore')}`,
+      resultCardsSectionTitle:
+        rawMap['settings.resultCardsSectionTitle'] ||
+        `${s('nav.exams')} · ${s('exams.finalScore')}`,
+      resultCardsSectionDesc:
+        rawMap['settings.resultCardsSectionDesc'] || s('exams.hubDescSuffix'),
+      resultCardsCountBadge: (count) =>
+        rawMap['settings.resultCardsCountBadge']
+          ? fmt(rawMap['settings.resultCardsCountBadge'], count)
+          : `${count}`,
+      viewAllResultCardsBtn:
+        rawMap['settings.viewAllResultCardsBtn'] ||
+        `${s('nav.exams')} · ${s('exams.finalScore')}`,
+      resultCardsEmptyTitle:
+        rawMap['settings.resultCardsEmptyTitle'] || s('exams.readyToAttempt'),
+      resultCardsEmptyDesc:
+        rawMap['settings.resultCardsEmptyDesc'] || s('exams.hubDescSuffix'),
+      goToExamsBtn: rawMap['settings.goToExamsBtn'] || s('nav.exams'),
+      filterAllResults: rawMap['settings.filterAllResults'] || s('nav.exams'),
+      filterGateResults: rawMap['settings.filterGateResults'] || s('footer.exams'),
+      filterPracticeResults:
+        rawMap['settings.filterPracticeResults'] || s('nav.practice'),
+      filterPassedResults:
+        rawMap['settings.filterPassedResults'] || s('exams.passedTag'),
+      statTotalCards: rawMap['settings.statTotalCards'] || s('nav.exams'),
+      statPassedCards: rawMap['settings.statPassedCards'] || s('exams.passedTag'),
+      statAverageScore:
+        rawMap['settings.statAverageScore'] || s('exams.finalScore'),
+      gateExamBadge: rawMap['settings.gateExamBadge'] || s('footer.exams'),
+      practiceExamBadge:
+        rawMap['settings.practiceExamBadge'] || s('nav.practice'),
+      scoreQuestionsSummary: (correct, total) =>
+        rawMap['settings.scoreQuestionsSummary']
+          ? fmt(rawMap['settings.scoreQuestionsSummary'], correct, total)
+          : `${correct} / ${total}`,
+      downloadCardBtn:
+        rawMap['settings.downloadCardBtn'] || s('certificate.downloadPng'),
       languageSectionTitle: s('settings.languageSectionTitle'),
       languageSectionDesc: s('settings.languageSectionDesc'),
       currentLanguageLabel: s('settings.currentLanguageLabel'),
@@ -669,6 +768,66 @@ export function hydrateUiStrings(rawMap: Record<string, string>): UiStrings {
       countriesCount: (shown, total) => fmt(s('languageGate.countriesCount'), shown, total),
       noMatches: (query) => fmt(s('languageGate.noMatches'), query),
       close: s('languageGate.close'),
+    },
+    vocabulary: {
+      eyebrow: rawMap['vocab.eyebrow'] || EN_STRINGS.vocabulary.eyebrow,
+      title: rawMap['vocab.title'] || s('lesson.vocabHeading'),
+      subtitle: rawMap['vocab.subtitle'] || s('lesson.vocabSub'),
+      tabBrowse: rawMap['vocab.tabBrowse'] || EN_STRINGS.vocabulary.tabBrowse,
+      tabFlashcards: rawMap['vocab.tabFlashcards'] || EN_STRINGS.vocabulary.tabFlashcards,
+      tabQuiz: rawMap['vocab.tabQuiz'] || EN_STRINGS.vocabulary.tabQuiz,
+      allLevels: rawMap['vocab.allLevels'] || EN_STRINGS.vocabulary.allLevels,
+      searchPlaceholder:
+        rawMap['vocab.searchPlaceholder'] || EN_STRINGS.vocabulary.searchPlaceholder,
+      allModules: rawMap['vocab.allModules'] || s('curriculum.allModulesOption'),
+      allPos: rawMap['vocab.allPos'] || EN_STRINGS.vocabulary.allPos,
+      statusAll: rawMap['vocab.statusAll'] || EN_STRINGS.vocabulary.statusAll,
+      statusToStudy: rawMap['vocab.statusToStudy'] || EN_STRINGS.vocabulary.statusToStudy,
+      statusMastered: rawMap['vocab.statusMastered'] || EN_STRINGS.vocabulary.statusMastered,
+      totalWordsLabel: rawMap['vocab.totalWordsLabel'] || EN_STRINGS.vocabulary.totalWordsLabel,
+      masteredCountLabel:
+        rawMap['vocab.masteredCountLabel'] || EN_STRINGS.vocabulary.masteredCountLabel,
+      completionRateLabel:
+        rawMap['vocab.completionRateLabel'] || EN_STRINGS.vocabulary.completionRateLabel,
+      listenWord: rawMap['vocab.listenWord'] || s('lesson.listen'),
+      listenExample: rawMap['vocab.listenExample'] || s('lesson.hearModelAudio'),
+      markMastered: rawMap['vocab.markMastered'] || EN_STRINGS.vocabulary.markMastered,
+      masteredBadge: rawMap['vocab.masteredBadge'] || s('curriculum.completedBadge'),
+      openLesson: rawMap['vocab.openLesson'] || s('curriculum.startLesson'),
+      lookUpMeaning: rawMap['vocab.lookUpMeaning'] || s('lesson.dictSearchBtn'),
+      cardProgress: (curr, total) =>
+        rawMap['vocab.cardProgress']
+          ? fmt(rawMap['vocab.cardProgress'], curr, total)
+          : `${curr} / ${total}`,
+      flipShowMeaning:
+        rawMap['vocab.flipShowMeaning'] || EN_STRINGS.vocabulary.flipShowMeaning,
+      flipHideMeaning:
+        rawMap['vocab.flipHideMeaning'] || EN_STRINGS.vocabulary.flipHideMeaning,
+      prevCard: rawMap['vocab.prevCard'] || s('lesson.prev'),
+      nextCard: rawMap['vocab.nextCard'] || s('lesson.next'),
+      shuffleDeck: rawMap['vocab.shuffleDeck'] || EN_STRINGS.vocabulary.shuffleDeck,
+      deckEmpty: rawMap['vocab.deckEmpty'] || EN_STRINGS.vocabulary.deckEmpty,
+      quizTitle: rawMap['vocab.quizTitle'] || EN_STRINGS.vocabulary.quizTitle,
+      quizSubtitle: rawMap['vocab.quizSubtitle'] || EN_STRINGS.vocabulary.quizSubtitle,
+      quizStartNew: rawMap['vocab.quizStartNew'] || EN_STRINGS.vocabulary.quizStartNew,
+      quizQuestionOf: (curr, total) =>
+        rawMap['vocab.quizQuestionOf']
+          ? fmt(rawMap['vocab.quizQuestionOf'], curr, total)
+          : `${curr} / ${total}`,
+      quizScoreSummary: (right, total, pct) =>
+        rawMap['vocab.quizScoreSummary']
+          ? fmt(rawMap['vocab.quizScoreSummary'], right, total, pct)
+          : `${right} / ${total} (${pct}%)`,
+      quizSubmit: (answered, total) =>
+        rawMap['vocab.quizSubmit']
+          ? fmt(rawMap['vocab.quizSubmit'], answered, total)
+          : `${answered}/${total}`,
+      quizRetake: rawMap['vocab.quizRetake'] || s('exams.retakeExam'),
+      noMatches: (query) =>
+        rawMap['vocab.noMatches']
+          ? fmt(rawMap['vocab.noMatches'], query)
+          : fmt(s('curriculum.noMatches'), query),
+      resetFilters: rawMap['vocab.resetFilters'] || s('curriculum.resetFilters'),
     },
     levels: {
       beginner: {

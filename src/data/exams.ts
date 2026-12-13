@@ -1,4 +1,5 @@
 import type { ExamQuestion, LevelId } from '../types/learning';
+import { CURRICULUM_BY_LEVEL } from './curriculum';
 
 const RAW_LEVEL_EXAMS: Record<LevelId, ExamQuestion[]> = {
   beginner: [
@@ -597,4 +598,148 @@ export const LEVEL_EXAMS: Record<LevelId, ExamQuestion[]> = {
   expert: balanceExamQuestions(RAW_LEVEL_EXAMS.expert, 3),
   advanced: balanceExamQuestions(RAW_LEVEL_EXAMS.advanced, 0),
 };
+
+function hashSeed(input: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+export function deterministicShuffle<T>(items: T[], seedStr: string): T[] {
+  const copy = [...items];
+  let state = hashSeed(seedStr);
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const j = state % (i + 1);
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+const POOL_CACHE: Partial<Record<LevelId, ExamQuestion[]>> = {};
+
+export function getLevelExamPool(levelId: LevelId): ExamQuestion[] {
+  const cached = POOL_CACHE[levelId];
+  if (cached) return cached;
+
+  const lessons = CURRICULUM_BY_LEVEL[levelId];
+  const allWords = Array.from(
+    new Set(lessons.flatMap((l) => l.vocabulary.map((v) => v.word)).filter(Boolean))
+  );
+
+  const pool: ExamQuestion[] = [...LEVEL_EXAMS[levelId]];
+
+  // 1. Add each of the 100 distinct lesson exercises to the level's exam pool
+  lessons.forEach((lesson, idx) => {
+    const ex = lesson.exercises[0];
+    if (ex) {
+      const uniqueOpts = Array.from(
+        new Set([ex.correctAnswer, ...ex.options].map((o) => o.trim()).filter(Boolean))
+      );
+      while (uniqueOpts.length < 4 && allWords.length > uniqueOpts.length) {
+        const extra = allWords[(idx + uniqueOpts.length * 7) % allWords.length];
+        if (!uniqueOpts.includes(extra)) uniqueOpts.push(extra);
+      }
+      const fourOpts = uniqueOpts.slice(0, 4);
+      const shuffled = deterministicShuffle(fourOpts, `${levelId}-ex-${lesson.lessonNumber}`);
+      const correctIndex = shuffled.indexOf(ex.correctAnswer.trim());
+      if (fourOpts.length === 4 && correctIndex >= 0) {
+        pool.push({
+          id: `${levelId}-pool-ex-${lesson.lessonNumber}`,
+          category: idx % 2 === 0 ? 'Grammar' : 'Structure',
+          prompt: ex.prompt,
+          options: shuffled,
+          correctIndex,
+          explanation: ex.explanation,
+        });
+      }
+    }
+
+    // 2. Add a distinct vocabulary-in-context question from each of the 100 lessons
+    const vocab = lesson.vocabulary[0];
+    if (vocab && vocab.word && vocab.meaning) {
+      const distractors: string[] = [];
+      let cursor = (idx * 13 + 7) % lessons.length;
+      let guard = 0;
+      while (distractors.length < 3 && guard < lessons.length * 2) {
+        const candidateWord = lessons[cursor]?.vocabulary[0]?.word;
+        if (
+          candidateWord &&
+          candidateWord.toLowerCase() !== vocab.word.toLowerCase() &&
+          !distractors.some((d) => d.toLowerCase() === candidateWord.toLowerCase())
+        ) {
+          distractors.push(candidateWord);
+        }
+        cursor = (cursor + 11) % lessons.length;
+        guard += 1;
+      }
+
+      if (distractors.length === 3) {
+        const shuffled = deterministicShuffle(
+          [vocab.word, ...distractors],
+          `${levelId}-voc-${lesson.lessonNumber}`
+        );
+        pool.push({
+          id: `${levelId}-pool-voc-${lesson.lessonNumber}`,
+          category: 'Vocabulary',
+          prompt: `Which English word matches this meaning: "${vocab.meaning}"?`,
+          options: shuffled,
+          correctIndex: shuffled.indexOf(vocab.word),
+          explanation: `"${vocab.word}" (${vocab.ipa}) means: ${vocab.meaning} Example: "${vocab.example}"`,
+        });
+      }
+    }
+  });
+
+  POOL_CACHE[levelId] = pool;
+  return pool;
+}
+
+export function selectExamQuestionsForAttempt(
+  levelId: LevelId,
+  attemptNumber: number,
+  seenQuestionIds: string[] = [],
+  count = 12
+): ExamQuestion[] {
+  const safeAttempt = Math.max(1, Math.floor(attemptNumber));
+  if (safeAttempt === 1 && seenQuestionIds.length === 0) {
+    return LEVEL_EXAMS[levelId];
+  }
+
+  const pool = getLevelExamPool(levelId);
+  const seenSet = new Set(seenQuestionIds);
+  const unseen = pool.filter((q) => !seenSet.has(q.id));
+
+  let selected: ExamQuestion[];
+  if (unseen.length >= count) {
+    selected = deterministicShuffle(
+      unseen,
+      `${levelId}-attempt-${safeAttempt}-seen-${seenQuestionIds.length}`
+    ).slice(0, count);
+  } else {
+    // All pool items mostly exhausted: prioritize remaining unseen items, then draw
+    // from the pool excluding the immediately preceding attempt's questions.
+    const lastAttemptIds = new Set(seenQuestionIds.slice(-count));
+    const unseenIds = new Set(unseen.map((q) => q.id));
+    const refillCandidates = pool.filter(
+      (q) => !unseenIds.has(q.id) && !lastAttemptIds.has(q.id)
+    );
+    const shuffledRefill = deterministicShuffle(
+      refillCandidates.length > 0 ? refillCandidates : pool.filter((q) => !unseenIds.has(q.id)),
+      `${levelId}-recycle-${safeAttempt}-${seenQuestionIds.length}`
+    );
+    selected = [
+      ...deterministicShuffle(unseen, `${levelId}-tail-${safeAttempt}`),
+      ...shuffledRefill,
+    ].slice(0, count);
+  }
+
+  return balanceExamQuestions(selected, safeAttempt);
+}
+
 

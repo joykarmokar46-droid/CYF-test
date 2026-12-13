@@ -1,8 +1,11 @@
 import type {
+  CategoryAccuracy,
   DailyActivity,
   ExamAttemptResult,
+  ExamCategory,
   ExamQuestion,
   LevelId,
+  SavedExamResultCard,
   UserProgress,
 } from '../types/learning';
 
@@ -36,6 +39,12 @@ export function createInitialProgress(learnerName = 'Alex Morgan'): UserProgress
     completedLessonIds: [],
     bestExamScores: {},
     passedExams: [],
+    examAttemptsByLevel: {},
+    seenExamQuestionIds: {},
+    practiceExamScores: {},
+    practiceExamAttempts: {},
+    examResultCards: [],
+    masteredVocabularyWords: [],
     xp: 0,
     dailyHistory: {},
     certificateId: null,
@@ -254,6 +263,31 @@ export function generateCertificateId(learnerName: string, issuedIso: string): s
   return `CYF-${datePart}-${initials}-${String(hash).padStart(4, '0')}`;
 }
 
+const CATEGORY_ORDER: ExamCategory[] = [
+  'Grammar',
+  'Vocabulary',
+  'Structure',
+  'Comprehension',
+];
+
+export function buildCategoryBreakdown(result: ExamAttemptResult): CategoryAccuracy[] {
+  const tally = new Map<ExamCategory, { correct: number; total: number }>();
+  for (const item of result.breakdown) {
+    const curr = tally.get(item.category) ?? { correct: 0, total: 0 };
+    curr.total += 1;
+    if (item.isCorrect) curr.correct += 1;
+    tally.set(item.category, curr);
+  }
+  const out: CategoryAccuracy[] = [];
+  for (const cat of CATEGORY_ORDER) {
+    const entry = tally.get(cat);
+    if (entry && entry.total > 0) {
+      out.push({ category: cat, correct: entry.correct, total: entry.total });
+    }
+  }
+  return out;
+}
+
 export function recordExamAttempt(
   progress: UserProgress,
   result: ExamAttemptResult,
@@ -270,11 +304,51 @@ export function recordExamAttempt(
       ? [...progress.passedExams, result.levelId]
       : progress.passedExams;
 
+  const nextAttemptNumber = (progress.examAttemptsByLevel?.[result.levelId] ?? 0) + 1;
+  const examAttemptsByLevel = {
+    ...(progress.examAttemptsByLevel ?? {}),
+    [result.levelId]: nextAttemptNumber,
+  };
+
+  const prevSeen = progress.seenExamQuestionIds?.[result.levelId] ?? [];
+  const currentIds = result.breakdown.map((b) => b.questionId);
+  const currentIdSet = new Set(currentIds);
+  const updatedSeenForLevel = [
+    ...prevSeen.filter((id) => !currentIdSet.has(id)),
+    ...currentIds,
+  ];
+  const seenExamQuestionIds = {
+    ...(progress.seenExamQuestionIds ?? {}),
+    [result.levelId]: updatedSeenForLevel,
+  };
+
+  const attemptedAt = result.attemptedAt || new Date().toISOString();
+  const card: SavedExamResultCard = {
+    id: `gate-${result.levelId}-a${nextAttemptNumber}-${attemptedAt}`,
+    kind: 'gate',
+    levelId: result.levelId,
+    examId: `gate-${result.levelId}`,
+    title: '',
+    attemptNumber: nextAttemptNumber,
+    scorePercent: result.scorePercent,
+    correctCount: result.correctCount,
+    totalCount: result.totalCount,
+    passed: result.passed,
+    attemptedAt,
+    categoryBreakdown: buildCategoryBreakdown(result),
+  };
+
+  const existingCards = progress.examResultCards ?? [];
+  const examResultCards = [card, ...existingCards].slice(0, 500);
+
   const xpBonus = result.passed ? 150 : 40;
   const nextProgress: UserProgress = {
     ...progress,
     bestExamScores,
     passedExams,
+    examAttemptsByLevel,
+    seenExamQuestionIds,
+    examResultCards,
     xp: progress.xp + xpBonus,
     lastUpdatedAt: new Date().toISOString(),
     dailyHistory: upsertDailyActivity(progress.dailyHistory, todayIso, {
@@ -293,6 +367,134 @@ export function recordExamAttempt(
   }
 
   return nextProgress;
+}
+
+export interface PracticeResultDetails {
+  correctCount?: number;
+  totalCount?: number;
+  title?: string;
+  attemptedAt?: string;
+  categoryBreakdown?: CategoryAccuracy[];
+}
+
+function extractLevelFromPracticeId(examId: string): LevelId {
+  const match = /^(beginner|intermediate|expert|advanced)-practice-/.exec(examId);
+  return (match?.[1] as LevelId) ?? 'beginner';
+}
+
+export function recordPracticeExamAttempt(
+  progress: UserProgress,
+  examId: string,
+  scorePercent: number,
+  todayIso: string = getTodayIso(),
+  details?: PracticeResultDetails
+): UserProgress {
+  const prevBest = progress.practiceExamScores?.[examId] ?? 0;
+  const nextAttempt = (progress.practiceExamAttempts?.[examId] ?? 0) + 1;
+  const xpEarned = scorePercent >= PASS_THRESHOLD ? 35 : 15;
+
+  const totalCount = details?.totalCount && details.totalCount > 0 ? details.totalCount : 5;
+  const correctCount =
+    typeof details?.correctCount === 'number'
+      ? details.correctCount
+      : Math.round((scorePercent / 100) * totalCount);
+  const attemptedAt = details?.attemptedAt || new Date().toISOString();
+  const levelId = extractLevelFromPracticeId(examId);
+
+  const card: SavedExamResultCard = {
+    id: `${examId}-a${nextAttempt}-${attemptedAt}`,
+    kind: 'practice',
+    levelId,
+    examId,
+    title: details?.title ?? '',
+    attemptNumber: nextAttempt,
+    scorePercent,
+    correctCount,
+    totalCount,
+    passed: scorePercent >= PASS_THRESHOLD,
+    attemptedAt,
+    ...(details?.categoryBreakdown && details.categoryBreakdown.length > 0
+      ? { categoryBreakdown: details.categoryBreakdown }
+      : {}),
+  };
+
+  const existingCards = progress.examResultCards ?? [];
+
+  return {
+    ...progress,
+    practiceExamScores: {
+      ...(progress.practiceExamScores ?? {}),
+      [examId]: Math.max(prevBest, scorePercent),
+    },
+    practiceExamAttempts: {
+      ...(progress.practiceExamAttempts ?? {}),
+      [examId]: nextAttempt,
+    },
+    examResultCards: [card, ...existingCards].slice(0, 500),
+    xp: progress.xp + xpEarned,
+    lastUpdatedAt: new Date().toISOString(),
+    dailyHistory: upsertDailyActivity(progress.dailyHistory, todayIso, {
+      minutesStudied: 10,
+      xpEarned,
+    }),
+  };
+}
+
+export function toggleVocabularyWordMastered(
+  progress: UserProgress,
+  rawWord: string,
+  todayIso: string = getTodayIso()
+): UserProgress {
+  const word = rawWord.trim().toLowerCase();
+  if (!word) return progress;
+
+  const current = progress.masteredVocabularyWords ?? [];
+  const exists = current.includes(word);
+  const nextWords = exists
+    ? current.filter((w) => w !== word)
+    : [...current, word];
+  const xpEarned = exists ? 0 : 5;
+
+  return {
+    ...progress,
+    masteredVocabularyWords: nextWords,
+    xp: progress.xp + xpEarned,
+    lastUpdatedAt: new Date().toISOString(),
+    dailyHistory:
+      xpEarned > 0
+        ? upsertDailyActivity(progress.dailyHistory, todayIso, {
+            minutesStudied: 2,
+            xpEarned,
+          })
+        : progress.dailyHistory,
+  };
+}
+
+export function recordVocabularyQuizCompletion(
+  progress: UserProgress,
+  correctlyAnsweredWords: string[],
+  correctCount: number,
+  todayIso: string = getTodayIso()
+): UserProgress {
+  const existingSet = new Set(
+    (progress.masteredVocabularyWords ?? []).map((w) => w.trim().toLowerCase())
+  );
+  for (const raw of correctlyAnsweredWords) {
+    const clean = raw.trim().toLowerCase();
+    if (clean) existingSet.add(clean);
+  }
+  const xpEarned = Math.max(5, correctCount * 5);
+
+  return {
+    ...progress,
+    masteredVocabularyWords: Array.from(existingSet),
+    xp: progress.xp + xpEarned,
+    lastUpdatedAt: new Date().toISOString(),
+    dailyHistory: upsertDailyActivity(progress.dailyHistory, todayIso, {
+      minutesStudied: 5,
+      xpEarned,
+    }),
+  };
 }
 
 export function calculateStreak(
@@ -354,4 +556,94 @@ export function getAverageExamScore(progress: UserProgress): number {
   );
   if (scores.length === 0) return 0;
   return Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length);
+}
+
+export function getAllExamResultCards(progress: UserProgress): SavedExamResultCard[] {
+  const saved = [...(progress.examResultCards ?? [])];
+  const recordedGateLevels = new Set(
+    saved.filter((c) => c.kind === 'gate').map((c) => c.levelId)
+  );
+  const recordedPracticeIds = new Set(
+    saved.filter((c) => c.kind === 'practice').map((c) => c.examId)
+  );
+
+  const backfilled: SavedExamResultCard[] = [];
+  const fallbackDate = progress.lastUpdatedAt || new Date().toISOString();
+
+  for (const levelId of LEVEL_ORDER) {
+    const best = progress.bestExamScores?.[levelId];
+    if (typeof best === 'number' && !recordedGateLevels.has(levelId)) {
+      const totalCount = 12;
+      backfilled.push({
+        id: `legacy-gate-${levelId}`,
+        kind: 'gate',
+        levelId,
+        examId: `gate-${levelId}`,
+        title: '',
+        attemptNumber: progress.examAttemptsByLevel?.[levelId] ?? 1,
+        scorePercent: best,
+        correctCount: Math.round((best / 100) * totalCount),
+        totalCount,
+        passed: progress.passedExams.includes(levelId) || best >= PASS_THRESHOLD,
+        attemptedAt: fallbackDate,
+        isBackfilled: true,
+      });
+    }
+  }
+
+  for (const [examId, score] of Object.entries(progress.practiceExamScores ?? {})) {
+    if (typeof score === 'number' && !recordedPracticeIds.has(examId)) {
+      const levelId = extractLevelFromPracticeId(examId);
+      const totalCount = 5;
+      backfilled.push({
+        id: `legacy-${examId}`,
+        kind: 'practice',
+        levelId,
+        examId,
+        title: '',
+        attemptNumber: progress.practiceExamAttempts?.[examId] ?? 1,
+        scorePercent: score,
+        correctCount: Math.round((score / 100) * totalCount),
+        totalCount,
+        passed: score >= PASS_THRESHOLD,
+        attemptedAt: fallbackDate,
+        isBackfilled: true,
+      });
+    }
+  }
+
+  return [...saved, ...backfilled].sort((a, b) =>
+    b.attemptedAt.localeCompare(a.attemptedAt)
+  );
+}
+
+export function getResultCardStats(cards: SavedExamResultCard[]): {
+  totalCards: number;
+  passedCount: number;
+  gateCount: number;
+  practiceCount: number;
+  averageScore: number;
+} {
+  if (cards.length === 0) {
+    return {
+      totalCards: 0,
+      passedCount: 0,
+      gateCount: 0,
+      practiceCount: 0,
+      averageScore: 0,
+    };
+  }
+  const passedCount = cards.filter((c) => c.passed).length;
+  const gateCount = cards.filter((c) => c.kind === 'gate').length;
+  const practiceCount = cards.filter((c) => c.kind === 'practice').length;
+  const averageScore = Math.round(
+    cards.reduce((sum, c) => sum + c.scorePercent, 0) / cards.length
+  );
+  return {
+    totalCards: cards.length,
+    passedCount,
+    gateCount,
+    practiceCount,
+    averageScore,
+  };
 }
