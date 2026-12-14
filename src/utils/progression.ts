@@ -43,6 +43,8 @@ export function createInitialProgress(learnerName = 'Alex Morgan'): UserProgress
     seenExamQuestionIds: {},
     practiceExamScores: {},
     practiceExamAttempts: {},
+    speakingTestScores: {},
+    speakingTestAttempts: {},
     examResultCards: [],
     masteredVocabularyWords: [],
     xp: 0,
@@ -377,8 +379,8 @@ export interface PracticeResultDetails {
   categoryBreakdown?: CategoryAccuracy[];
 }
 
-function extractLevelFromPracticeId(examId: string): LevelId {
-  const match = /^(beginner|intermediate|expert|advanced)-practice-/.exec(examId);
+function extractLevelFromTestId(examId: string): LevelId {
+  const match = /^(beginner|intermediate|expert|advanced)-(?:practice|speaking)-/.exec(examId);
   return (match?.[1] as LevelId) ?? 'beginner';
 }
 
@@ -399,7 +401,7 @@ export function recordPracticeExamAttempt(
       ? details.correctCount
       : Math.round((scorePercent / 100) * totalCount);
   const attemptedAt = details?.attemptedAt || new Date().toISOString();
-  const levelId = extractLevelFromPracticeId(examId);
+  const levelId = extractLevelFromTestId(examId);
 
   const card: SavedExamResultCard = {
     id: `${examId}-a${nextAttempt}-${attemptedAt}`,
@@ -436,6 +438,65 @@ export function recordPracticeExamAttempt(
     dailyHistory: upsertDailyActivity(progress.dailyHistory, todayIso, {
       minutesStudied: 10,
       xpEarned,
+    }),
+  };
+}
+
+export interface SpeakingTestResultDetails {
+  matchedWords: number;
+  totalWords: number;
+  title: string;
+  attemptedAt: string;
+  durationMinutes?: number;
+}
+
+export function recordSpeakingTestAttempt(
+  progress: UserProgress,
+  testId: string,
+  accuracyPercent: number,
+  details: SpeakingTestResultDetails,
+  todayIso: string = getTodayIso()
+): UserProgress {
+  const prevBest = progress.speakingTestScores?.[testId] ?? 0;
+  const prevAttempts = progress.speakingTestAttempts?.[testId] ?? 0;
+  const nextAttempt = prevAttempts + 1;
+  const levelId = extractLevelFromTestId(testId);
+  const xpEarned = accuracyPercent >= PASS_THRESHOLD ? 45 : 20;
+  const minutesStudied = Math.max(1, details.durationMinutes ?? 3);
+
+  const card: SavedExamResultCard = {
+    id: `${testId}-a${nextAttempt}-${details.attemptedAt}`,
+    kind: 'speaking',
+    levelId,
+    examId: testId,
+    title: details.title,
+    attemptNumber: nextAttempt,
+    scorePercent: accuracyPercent,
+    correctCount: details.matchedWords,
+    totalCount: details.totalWords,
+    passed: accuracyPercent >= PASS_THRESHOLD,
+    attemptedAt: details.attemptedAt,
+  };
+
+  const existingCards = progress.examResultCards ?? [];
+
+  return {
+    ...progress,
+    speakingTestScores: {
+      ...(progress.speakingTestScores ?? {}),
+      [testId]: Math.max(prevBest, accuracyPercent),
+    },
+    speakingTestAttempts: {
+      ...(progress.speakingTestAttempts ?? {}),
+      [testId]: nextAttempt,
+    },
+    examResultCards: [card, ...existingCards].slice(0, 500),
+    xp: progress.xp + xpEarned,
+    lastUpdatedAt: new Date().toISOString(),
+    dailyHistory: upsertDailyActivity(progress.dailyHistory, todayIso, {
+      minutesStudied,
+      xpEarned,
+      speakingSessions: 1,
     }),
   };
 }
@@ -593,7 +654,7 @@ export function getAllExamResultCards(progress: UserProgress): SavedExamResultCa
 
   for (const [examId, score] of Object.entries(progress.practiceExamScores ?? {})) {
     if (typeof score === 'number' && !recordedPracticeIds.has(examId)) {
-      const levelId = extractLevelFromPracticeId(examId);
+      const levelId = extractLevelFromTestId(examId);
       const totalCount = 5;
       backfilled.push({
         id: `legacy-${examId}`,

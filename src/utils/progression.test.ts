@@ -73,9 +73,25 @@ import {
   recordLessonCompletion,
   recordPracticeExamAttempt,
   recordSpeakingPractice,
+  recordSpeakingTestAttempt,
   recordVocabularyQuizCompletion,
   toggleVocabularyWordMastered,
 } from './progression';
+import {
+  getAllSpeakingTests,
+  getSpeakingTestsForLevel,
+  SPEAKING_TESTS_PER_LEVEL,
+  SPEAKING_TEST_WORD_TARGET,
+  TOTAL_SPEAKING_TESTS,
+} from '../data/speakingTests';
+import {
+  describeMicrophoneError,
+  evaluateSpeakingTestResult,
+  matchSpokenTranscriptToScript,
+  normalizeAudioMimeType,
+  shouldFallbackToAudioRecorder,
+  tokenizeScriptWords,
+} from './speakingTestMatcher';
 
 test('curriculum contains exactly 100 distinct lessons per level (400 total)', () => {
   assert.equal(CURRICULUM_BY_LEVEL.beginner.length, 100);
@@ -451,7 +467,8 @@ test('getImmediateUiStrings provides complete instant UI packs for Bengali, Hind
   assert.equal(hi.strings.nav.roadmap, 'रोडमैप');
   assert.equal(hi.strings.nav.curriculum, 'पाठ्यक्रम');
   assert.equal(hi.strings.exams.hubTitle, 'CYF स्तर गेट परीक्षाएं');
-  assert.equal(hi.strings.speaking.title, 'लाइव स्पीकिंग स्टूडियो');
+  assert.equal(hi.strings.speaking.title, 'स्पीकिंग टेस्ट');
+  assert.equal(hi.strings.nav.speaking, 'स्पीकिंग टेस्ट');
 
   const ur = getImmediateUiStrings('Urdu');
   assert.equal(ur.strings.nav.settings, 'ترتیبات');
@@ -840,4 +857,125 @@ test('exam result cards record every gate & practice attempt, backfill legacy sc
   assert.notEqual(codeA, codeB);
   assert.match(codeA, /^CYF-BEG-P1-[0-9A-F]{6}$/);
   assert.match(codeB, /^CYF-BEG-G1-[0-9A-F]{6}$/);
+});
+
+test('200 speaking tests have exact 200-word scripts, progressive green matching, and saved result cards', () => {
+  const allTests = getAllSpeakingTests();
+  assert.equal(TOTAL_SPEAKING_TESTS, 200);
+  assert.equal(SPEAKING_TESTS_PER_LEVEL, 50);
+  assert.equal(SPEAKING_TEST_WORD_TARGET, 200);
+  assert.equal(allTests.length, 200);
+  assert.equal(new Set(allTests.map((t) => t.id)).size, 200);
+
+  for (const level of ['beginner', 'intermediate', 'expert', 'advanced'] as const) {
+    const perLevel = getSpeakingTestsForLevel(level);
+    assert.equal(perLevel.length, 50, `${level} should have 50 speaking tests`);
+  }
+
+  for (const item of allTests) {
+    const tokens = tokenizeScriptWords(item.script);
+    assert.equal(item.wordCount, 200, `${item.id} wordCount should be 200`);
+    assert.equal(
+      tokens.length,
+      200,
+      `${item.id} script should tokenize to exactly 200 words (got ${tokens.length})`
+    );
+    const unpronounceable = tokens.filter((t) => t.normalized.length === 0);
+    assert.deepEqual(unpronounceable, [], `${item.id} has non-pronounceable token`);
+  }
+
+  const firstTest = allTests[0];
+  const tokens = tokenizeScriptWords(firstTest.script);
+
+  // Partial spoken delivery turns only matching words green
+  const first30Text = tokens
+    .slice(0, 30)
+    .map((t) => t.raw)
+    .join(' ');
+  const evalMeta = {
+    testId: firstTest.id,
+    levelId: firstTest.levelId,
+    testNumber: firstTest.testNumber,
+    globalNumber: firstTest.globalNumber,
+    title: firstTest.title,
+  };
+  const partialMatch = matchSpokenTranscriptToScript(tokens, first30Text, new Set(), 0);
+  assert.equal(partialMatch.matchedIndices.size, 30);
+  const partialEval = evaluateSpeakingTestResult(
+    evalMeta,
+    tokens,
+    partialMatch.matchedIndices,
+    15
+  );
+  assert.equal(partialEval.accuracyPercent, 15);
+  assert.equal(partialEval.passed, false);
+
+  // Speaking the entire 200-word script turns all 200 words green and achieves 100% pass
+  const fullText = tokens.map((t) => t.raw).join(' ');
+  const fullMatch = matchSpokenTranscriptToScript(
+    tokens,
+    fullText,
+    partialMatch.matchedIndices,
+    partialMatch.cursorIndex
+  );
+  assert.equal(fullMatch.matchedIndices.size, 200);
+  const fullEval = evaluateSpeakingTestResult(evalMeta, tokens, fullMatch.matchedIndices, 90);
+  assert.equal(fullEval.accuracyPercent, 100);
+  assert.equal(fullEval.passed, true);
+  assert.ok(fullEval.wpm > 0);
+
+  let progress = createInitialProgress('Speaking Graduate');
+  progress = recordSpeakingTestAttempt(
+    progress,
+    firstTest.id,
+    fullEval.accuracyPercent,
+    {
+      title: `#${firstTest.testNumber} · ${firstTest.title}`,
+      matchedWords: fullEval.matchedWords,
+      totalWords: fullEval.totalWords,
+      durationMinutes: 2,
+      attemptedAt: '2026-12-14T10:00:00.000Z',
+    },
+    '2026-12-14'
+  );
+
+  assert.equal(progress.speakingTestScores[firstTest.id], 100);
+  assert.equal(progress.speakingTestAttempts[firstTest.id], 1);
+  assert.equal(progress.xp, 45);
+  const cards = getAllExamResultCards(progress);
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].kind, 'speaking');
+  assert.equal(cards[0].correctCount, 200);
+  assert.equal(cards[0].totalCount, 200);
+  assert.match(formatVerificationCode(cards[0]), /^CYF-BEG-S1-[0-9A-F]{6}$/);
+
+  const restored = sanitizeProgress(JSON.parse(JSON.stringify(progress)));
+  assert.equal(restored.speakingTestScores[firstTest.id], 100);
+  assert.equal(restored.speakingTestAttempts[firstTest.id], 1);
+  assert.equal(getAllExamResultCards(restored)[0].kind, 'speaking');
+
+  assert.equal(EN_STRINGS.nav.speaking, 'Speaking Test');
+  assert.equal(EN_STRINGS.speaking.title, 'Speaking Test');
+});
+
+test('speaking microphone helpers normalize MIME types, select recorder fallback on SpeechRecognition errors, and expose /api/speech-transcribe', () => {
+  assert.equal(normalizeAudioMimeType('audio/webm;codecs=opus'), 'audio/webm');
+  assert.equal(normalizeAudioMimeType('audio/mp4; codecs=mp4a.40.2'), 'audio/mp4');
+  assert.equal(normalizeAudioMimeType('audio/ogg;codecs=opus'), 'audio/ogg');
+  assert.equal(normalizeAudioMimeType('unknown/bin'), 'audio/webm');
+
+  assert.equal(shouldFallbackToAudioRecorder('network'), true);
+  assert.equal(shouldFallbackToAudioRecorder('service-not-allowed'), true);
+  assert.equal(shouldFallbackToAudioRecorder('audio-capture'), true);
+  assert.equal(shouldFallbackToAudioRecorder('language-not-supported'), true);
+  assert.equal(shouldFallbackToAudioRecorder('no-speech'), false);
+
+  assert.match(describeMicrophoneError('NotAllowedError'), /permission/i);
+  assert.match(describeMicrophoneError('NotFoundError'), /No microphone/i);
+  assert.match(describeMicrophoneError('NotReadableError'), /busy/i);
+  assert.match(describeMicrophoneError('unsupported'), /HTTPS or localhost/i);
+
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+  assert.equal(serverSrc.includes("'/api/speech-transcribe'"), true);
+  assert.equal(serverSrc.includes("'gemini-3.5-transcribe'"), true);
 });

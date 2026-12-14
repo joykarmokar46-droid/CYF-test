@@ -25,7 +25,7 @@ const LEVEL_PREFIX: Record<SavedExamResultCard['levelId'], string> = {
  */
 export function formatVerificationCode(card: Pick<SavedExamResultCard, 'id' | 'levelId' | 'kind' | 'attemptNumber'>): string {
   const prefix = LEVEL_PREFIX[card.levelId] ?? 'CYF';
-  const kindTag = card.kind === 'gate' ? 'G' : 'P';
+  const kindTag = card.kind === 'gate' ? 'G' : card.kind === 'speaking' ? 'S' : 'P';
   let hash = 2166136261;
   for (let i = 0; i < card.id.length; i += 1) {
     hash ^= card.id.charCodeAt(i);
@@ -93,9 +93,15 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+interface BreakdownColumn {
+  category: string;
+  correct: number;
+  total: number;
+}
+
 function drawCategoryColumns(
   ctx: CanvasRenderingContext2D,
-  breakdown: CategoryAccuracy[],
+  breakdown: BreakdownColumn[],
   startX: number,
   startY: number,
   totalWidth: number
@@ -200,7 +206,11 @@ export function renderResultCardCanvas(
   const { card, examTitle, levelLabel, learnerName, formattedDate } = payload;
   const kindLabel =
     payload.kindLabel ??
-    (card.kind === 'gate' ? 'Gate Examination' : 'Practice Examination');
+    (card.kind === 'gate'
+      ? 'Gate Examination'
+      : card.kind === 'speaking'
+        ? 'Speaking Test'
+        : 'Practice Examination');
   const passLabel = payload.passLabel ?? 'PASSED';
   const failLabel = payload.failLabel ?? `NEEDS ${PASS_THRESHOLD}%+`;
 
@@ -364,7 +374,9 @@ export function renderResultCardCanvas(
   ctx.fillStyle = '#475569';
   ctx.font = '600 17px "IBM Plex Mono", ui-monospace, monospace';
   ctx.fillText(
-    `${card.correctCount} / ${card.totalCount} CORRECT`,
+    card.kind === 'speaking'
+      ? `${card.correctCount} / ${card.totalCount} WORDS`
+      : `${card.correctCount} / ${card.totalCount} CORRECT`,
     rightGaugeCenterX,
     gaugeCenterY + 42
   );
@@ -390,17 +402,32 @@ export function renderResultCardCanvas(
   ctx.textAlign = 'left';
   ctx.fillStyle = '#334155';
   ctx.font = '700 17px "Plus Jakarta Sans", system-ui, sans-serif';
-  ctx.fillText('SECTION PERFORMANCE BREAKDOWN', contentX, breakdownLabelY);
+  ctx.fillText(
+    card.kind === 'speaking'
+      ? 'SPEAKING SCRIPT DELIVERY SUMMARY'
+      : 'SECTION PERFORMANCE BREAKDOWN',
+    contentX,
+    breakdownLabelY
+  );
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#64748B';
   ctx.font = '500 16px "Plus Jakarta Sans", system-ui, sans-serif';
   ctx.fillText(`Passing Standard: ${PASS_THRESHOLD}% Minimum`, sheetX + sheetW - 52, breakdownLabelY);
 
-  // 4-Column Breakdown
+  // 4-Column Breakdown (or Speaking Delivery Metrics when categoryBreakdown is absent)
   const breakdown = card.categoryBreakdown ?? [];
   if (breakdown.length > 0) {
     drawCategoryColumns(ctx, breakdown, contentX, breakdownLabelY + 24, sheetW - 104);
+  } else if (card.kind === 'speaking') {
+    const missed = Math.max(0, card.totalCount - card.correctCount);
+    const speakingCols: BreakdownColumn[] = [
+      { category: 'Words Spoken', correct: card.correctCount, total: card.totalCount },
+      { category: 'Words Remaining', correct: missed, total: card.totalCount },
+      { category: 'Fluency Target', correct: Math.min(card.scorePercent, PASS_THRESHOLD), total: PASS_THRESHOLD },
+      { category: 'Overall Score', correct: card.scorePercent, total: 100 },
+    ];
+    drawCategoryColumns(ctx, speakingCols, contentX, breakdownLabelY + 24, sheetW - 104);
   }
 
   // Footer Hairline Divider

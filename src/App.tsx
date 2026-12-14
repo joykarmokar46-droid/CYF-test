@@ -43,6 +43,7 @@ import {
   recordLessonCompletion,
   recordPracticeExamAttempt,
   recordSpeakingPractice,
+  recordSpeakingTestAttempt,
   recordVocabularyQuizCompletion,
   toggleVocabularyWordMastered,
 } from './utils/progression';
@@ -509,8 +510,14 @@ export default function App() {
               language={progress.language}
               selectedCountry={progress.selectedCountry}
               selectedLanguageName={progress.selectedLanguageName}
+              progress={progress}
               onLogSpeakingSession={(mins) =>
                 updateProgress((prev) => recordSpeakingPractice(prev, mins ?? 5, 35))
+              }
+              onRecordSpeakingTestResult={(testId, scorePercent, details) =>
+                updateProgress((prev) =>
+                  recordSpeakingTestAttempt(prev, testId, scorePercent, details)
+                )
               }
             />
           )}

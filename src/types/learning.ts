@@ -98,7 +98,7 @@ export interface CategoryAccuracy {
 
 export interface SavedExamResultCard {
   id: string;
-  kind: 'gate' | 'practice';
+  kind: 'gate' | 'practice' | 'speaking';
   levelId: LevelId;
   examId: string;
   title: string;
@@ -177,6 +177,8 @@ export interface UserProgress {
   seenExamQuestionIds: Partial<Record<LevelId, string[]>>;
   practiceExamScores: Record<string, number>;
   practiceExamAttempts: Record<string, number>;
+  speakingTestScores: Record<string, number>;
+  speakingTestAttempts: Record<string, number>;
   examResultCards: SavedExamResultCard[];
   masteredVocabularyWords: string[];
   xp: number;

@@ -494,7 +494,9 @@ export function SettingsModal({
                           kindLabel={
                             card.kind === 'gate'
                               ? t.settings.gateExamBadge
-                              : t.settings.practiceExamBadge
+                              : card.kind === 'speaking'
+                                ? t.nav.speaking
+                                : t.settings.practiceExamBadge
                           }
                           attemptLabel={t.exams.attemptBadge(card.attemptNumber)}
                           learnerName={progress.learnerName}

@@ -427,6 +427,57 @@ async function startServer() {
     }
   });
 
+  // Direct Audio-to-Text Transcription via gemini-3.5-transcribe (used by Speaking Test mic fallback)
+  app.post('/api/speech-transcribe', async (req, res) => {
+    if (!requireGeminiKey(res)) return;
+    const { audioBase64, mimeType } = req.body as {
+      audioBase64?: string;
+      mimeType?: string;
+    };
+
+    if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.trim().length < 16) {
+      res.status(400).json({ error: 'Audio recording data is required.' });
+      return;
+    }
+
+    const baseMime = (mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+
+    try {
+      const transcribeResp = await retryTransientCall(
+        () =>
+          ai.models.generateContent({
+            model: 'gemini-3.5-transcribe',
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: baseMime,
+                    data: audioBase64,
+                  },
+                },
+                {
+                  text: 'Transcribe all spoken English words accurately. Return only the plain spoken English words with no commentary. If there is only silence or background noise, return an empty string.',
+                },
+              ],
+            },
+          }),
+        'gemini-3.5-transcribe',
+        [0, 400, 1000],
+        15000
+      );
+
+      const transcript = (transcribeResp.text ?? '').trim();
+      res.json({ transcript });
+    } catch (err) {
+      console.error('Speech transcribe error:', getErrorMessage(err));
+      const formatted = formatFriendlyApiError(err);
+      res.status(formatted.status).json({
+        errorCode: formatted.errorCode,
+        error: formatted.error,
+      });
+    }
+  });
+
   // AI Pronunciation & Fluency Coach (supports audio recording OR typed speech attempt)
   app.post('/api/pronunciation', async (req, res) => {
     if (!requireGeminiKey(res)) return;
@@ -469,9 +520,10 @@ async function startServer() {
       let transcript = (spokenTranscript ?? '').trim();
 
       if (audioBase64) {
+        const cleanMime = (mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
         const audioPart = {
           inlineData: {
-            mimeType: mimeType || 'audio/webm',
+            mimeType: cleanMime,
             data: audioBase64,
           },
         };

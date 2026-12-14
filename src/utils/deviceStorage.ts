@@ -52,14 +52,23 @@ function sanitizeExamResultCards(raw: unknown): SavedExamResultCard[] {
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const c = item as Partial<SavedExamResultCard>;
-    const kind = c.kind === 'gate' || c.kind === 'practice' ? c.kind : null;
+    const kind =
+      c.kind === 'gate' || c.kind === 'practice' || c.kind === 'speaking'
+        ? c.kind
+        : null;
     const levelId = c.levelId && VALID_LEVELS.has(c.levelId) ? c.levelId : null;
     if (!kind || !levelId) continue;
     if (typeof c.id !== 'string' || !c.id.trim()) continue;
     if (typeof c.scorePercent !== 'number' || Number.isNaN(c.scorePercent)) continue;
 
     const totalCount =
-      typeof c.totalCount === 'number' && c.totalCount > 0 ? c.totalCount : kind === 'gate' ? 12 : 5;
+      typeof c.totalCount === 'number' && c.totalCount > 0
+        ? c.totalCount
+        : kind === 'gate'
+          ? 12
+          : kind === 'speaking'
+            ? 200
+            : 5;
     const correctCount =
       typeof c.correctCount === 'number' && c.correctCount >= 0
         ? c.correctCount
@@ -194,6 +203,14 @@ export function sanitizeProgress(raw: unknown): UserProgress {
     practiceExamAttempts:
       parsed.practiceExamAttempts && typeof parsed.practiceExamAttempts === 'object'
         ? parsed.practiceExamAttempts
+        : {},
+    speakingTestScores:
+      parsed.speakingTestScores && typeof parsed.speakingTestScores === 'object'
+        ? parsed.speakingTestScores
+        : {},
+    speakingTestAttempts:
+      parsed.speakingTestAttempts && typeof parsed.speakingTestAttempts === 'object'
+        ? parsed.speakingTestAttempts
         : {},
     examResultCards: sanitizeExamResultCards(parsed.examResultCards),
     masteredVocabularyWords: Array.isArray(parsed.masteredVocabularyWords)
