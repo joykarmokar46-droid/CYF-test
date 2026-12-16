@@ -5,6 +5,7 @@ import type {
   PracticeExamSummary,
 } from '../types/learning';
 import { CURRICULUM_BY_LEVEL } from './curriculum';
+import { getPracticeWritingTasks } from './examWritingTasks';
 import { deterministicShuffle, getLevelExamPool } from './exams';
 
 export const PRACTICE_EXAMS_PER_LEVEL = 100;
@@ -199,6 +200,13 @@ export function getPracticeExam(
     correctIndex: Math.max(0, rotatedChallengeOpts.indexOf(challengeCorrectText)),
   });
 
+  const writingParts = getPracticeWritingTasks(
+    levelId,
+    lesson,
+    safeNum,
+    safeAttempt
+  );
+
   return {
     id: examId,
     levelId,
@@ -210,5 +218,6 @@ export function getPracticeExam(
     objective: lesson.objective,
     lessonId: lesson.id,
     questions,
+    writingParts,
   };
 }

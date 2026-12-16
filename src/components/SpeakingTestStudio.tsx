@@ -17,8 +17,10 @@ import {
   getSpeakingTestsForLevel,
   SPEAKING_TESTS_PER_LEVEL,
   SPEAKING_TEST_WORD_TARGET,
+  STORY_GENRES,
   TOTAL_SPEAKING_TESTS,
   type SpeakingTestItem,
+  type StoryGenre,
 } from '../data/speakingTests';
 import { getBcp47Locale } from '../data/worldLanguages';
 import type { LevelId, SavedExamResultCard, UserProgress } from '../types/learning';
@@ -28,10 +30,12 @@ import { PASS_THRESHOLD } from '../utils/progression';
 import {
   describeMicrophoneError,
   evaluateSpeakingTestResult,
+  extractIncrementalSpokenDelta,
   matchSpokenTranscriptToScript,
   normalizeAudioMimeType,
   shouldFallbackToAudioRecorder,
   tokenizeScriptWords,
+  tokenizeSpokenTranscript,
   type SpeakingTestEvaluation,
 } from '../utils/speakingTestMatcher';
 import { OfficialResultCard } from './OfficialResultCard';
@@ -141,6 +145,7 @@ export function SpeakingTestStudio({
   const t = useUiStrings();
   const { selectedLanguageName } = useUiLanguageMeta();
   const [selectedLevel, setSelectedLevel] = useState<LevelId>(initialLevel);
+  const [selectedGenre, setSelectedGenre] = useState<StoryGenre | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTest, setActiveTest] = useState<SpeakingTestItem | null>(null);
 
@@ -172,6 +177,7 @@ export function SpeakingTestStudio({
   const speechRestartTimerRef = useRef<number | null>(null);
   const keepListeningRef = useRef(false);
   const processedFinalIndexRef = useRef(0);
+  const appliedWordsByResultRef = useRef<Map<number, string[]>>(new Map());
   const matchedRef = useRef<Set<number>>(new Set());
   const cursorRef = useRef(0);
   const autoCompletedRef = useRef(false);
@@ -191,17 +197,22 @@ export function SpeakingTestStudio({
 
   const filteredTests = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return testsForLevel;
-    return testsForLevel.filter(
-      (item) =>
+    return testsForLevel.filter((item) => {
+      if (selectedGenre !== 'all' && item.genre !== selectedGenre) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         item.title.toLowerCase().includes(q) ||
+        item.genre.toLowerCase().includes(q) ||
         item.focusArea.toLowerCase().includes(q) ||
         item.moduleTitle.toLowerCase().includes(q) ||
         String(item.testNumber) === q ||
         `#${item.testNumber}` === q ||
         String(item.globalNumber) === q
-    );
-  }, [testsForLevel, searchQuery]);
+      );
+    });
+  }, [testsForLevel, selectedGenre, searchQuery]);
 
   const passedCountByLevel = useMemo(() => {
     const counts: Record<LevelId, number> = {
@@ -296,6 +307,8 @@ export function SpeakingTestStudio({
       recorderSegmentTimerRef.current = null;
     }
 
+    appliedWordsByResultRef.current.clear();
+
     try {
       recognitionRef.current?.stop();
     } catch {
@@ -359,6 +372,7 @@ export function SpeakingTestStudio({
     cursorRef.current = 0;
     autoCompletedRef.current = false;
     processedFinalIndexRef.current = 0;
+    appliedWordsByResultRef.current.clear();
     setMatchedIndices(empty);
     setCursorIndex(0);
     setLiveHeardText('');
@@ -446,6 +460,9 @@ export function SpeakingTestStudio({
 
     try {
       const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -614,6 +631,39 @@ export function SpeakingTestStudio({
     spawnSegment();
   };
 
+  const acquireMicStream = async (): Promise<{
+    stream: MediaStream | null;
+    errorName: string;
+  }> => {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      return { stream: null, errorName: 'unsupported' };
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      return { stream, errorName: '' };
+    } catch (firstErr) {
+      const errName = firstErr instanceof Error ? firstErr.name : '';
+      if (errName === 'OverconstrainedError' || errName === 'ConstraintNotSatisfiedError') {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          return { stream, errorName: '' };
+        } catch (retryErr) {
+          return {
+            stream: null,
+            errorName: retryErr instanceof Error ? retryErr.name : '',
+          };
+        }
+      }
+      return { stream: null, errorName: errName };
+    }
+  };
+
   const startMicrophone = async () => {
     if (!activeTest || evaluation || isStartingMic) return;
 
@@ -622,52 +672,32 @@ export function SpeakingTestStudio({
     keepListeningRef.current = true;
     speechRecFatalRef.current = false;
     processedFinalIndexRef.current = 0;
+    appliedWordsByResultRef.current.clear();
 
-    // 1. Explicitly acquire hardware microphone permission & live stream first
-    let acquiredStream: MediaStream | null = null;
+    const SpeechRec = getSpeechRecognitionConstructor();
+
+    // 1. Trigger/verify microphone permission cleanly first on desktop & mobile
+    let checkStream: MediaStream | null = null;
     if (navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') {
-      try {
-        acquiredStream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
-      } catch (firstErr) {
-        const errName = firstErr instanceof Error ? firstErr.name : '';
-        if (errName === 'OverconstrainedError' || errName === 'ConstraintNotSatisfiedError') {
-          try {
-            acquiredStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          } catch (retryErr) {
-            const retryName = retryErr instanceof Error ? retryErr.name : '';
-            setMicWarning(describeMicrophoneError(retryName));
-            keepListeningRef.current = false;
-            setIsStartingMic(false);
-            setIsListening(false);
-            return;
-          }
-        } else {
-          setMicWarning(describeMicrophoneError(errName));
-          keepListeningRef.current = false;
-          setIsStartingMic(false);
-          setIsListening(false);
-          return;
-        }
-      }
-    } else {
-      const SpeechRec = getSpeechRecognitionConstructor();
-      if (!SpeechRec) {
-        setMicWarning(describeMicrophoneError('unsupported'));
+      const acquired = await acquireMicStream();
+      if (!acquired.stream) {
+        setMicWarning(describeMicrophoneError(acquired.errorName));
         keepListeningRef.current = false;
         setIsStartingMic(false);
+        setIsListening(false);
         return;
       }
+      checkStream = acquired.stream;
+    } else if (!SpeechRec) {
+      setMicWarning(describeMicrophoneError('unsupported'));
+      keepListeningRef.current = false;
+      setIsStartingMic(false);
+      return;
     }
 
     // Check if user cancelled or left test while permission dialog was open
     if (!keepListeningRef.current) {
-      acquiredStream?.getTracks().forEach((tr) => tr.stop());
+      checkStream?.getTracks().forEach((tr) => tr.stop());
       setIsStartingMic(false);
       return;
     }
@@ -675,24 +705,61 @@ export function SpeakingTestStudio({
     setIsStartingMic(false);
     setTimerStarted(true);
 
-    if (acquiredStream) {
-      micStreamRef.current = acquiredStream;
-      startAudioMeter(acquiredStream);
-    }
-
-    const SpeechRec = getSpeechRecognitionConstructor();
     if (!SpeechRec) {
-      if (acquiredStream) {
-        startSegmentedMediaRecorder(acquiredStream);
+      if (checkStream) {
+        micStreamRef.current = checkStream;
+        startAudioMeter(checkStream);
+        startSegmentedMediaRecorder(checkStream);
       } else {
         setMicWarning(describeMicrophoneError('unsupported'));
       }
       return;
     }
 
+    // IMPORTANT FOR MOBILE (Android Chrome / Samsung / iOS):
+    // Release the permission-check MediaStream tracks BEFORE starting SpeechRecognition
+    // so the hardware microphone is not locked in exclusive contention.
+    if (checkStream) {
+      checkStream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      });
+      checkStream = null;
+    }
+
     micEngineRef.current = 'live';
     setMicEngine('live');
     setIsListening(true);
+
+    let switchingToRecorder = false;
+    const fallbackToRecorder = async () => {
+      if (switchingToRecorder || !keepListeningRef.current || autoCompletedRef.current) return;
+      switchingToRecorder = true;
+      speechRecFatalRef.current = true;
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+
+      const acquired = await acquireMicStream();
+      if (!keepListeningRef.current || autoCompletedRef.current) {
+        acquired.stream?.getTracks().forEach((tr) => tr.stop());
+        return;
+      }
+      if (acquired.stream) {
+        micStreamRef.current = acquired.stream;
+        startAudioMeter(acquired.stream);
+        startSegmentedMediaRecorder(acquired.stream);
+      } else {
+        setMicWarning(describeMicrophoneError(acquired.errorName || 'unsupported'));
+        stopMicrophone(false);
+      }
+    };
 
     const launchSpeechRec = () => {
       if (
@@ -704,64 +771,47 @@ export function SpeakingTestStudio({
         return;
       }
 
+      appliedWordsByResultRef.current.clear();
+      processedFinalIndexRef.current = 0;
+
       const rec = new SpeechRec();
       rec.continuous = true;
       rec.interimResults = true;
       rec.lang = 'en-US';
 
       rec.onresult = (event: SpeechRecognitionEventLike) => {
-        let interim = '';
-        let newlyFinal = '';
+        const deltaWords: string[] = [];
 
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
           const result = event.results[i];
-          const text = result[0]?.transcript ?? '';
-          if (result.isFinal) {
-            if (i >= processedFinalIndexRef.current) {
-              newlyFinal += ` ${text}`;
-              processedFinalIndexRef.current = i + 1;
-            }
-          } else {
-            interim += ` ${text}`;
+          const rawText = result[0]?.transcript ?? '';
+          const nextWords = tokenizeSpokenTranscript(rawText);
+          const prevWords = appliedWordsByResultRef.current.get(i) ?? [];
+          const added = extractIncrementalSpokenDelta(prevWords, nextWords);
+
+          if (added.length > 0) {
+            deltaWords.push(...added);
+            appliedWordsByResultRef.current.set(i, nextWords);
+          } else if (result.isFinal) {
+            appliedWordsByResultRef.current.set(i, nextWords);
+          }
+
+          if (result.isFinal && i >= processedFinalIndexRef.current) {
+            processedFinalIndexRef.current = i + 1;
           }
         }
 
-        const combined = `${newlyFinal} ${interim}`.trim();
-        if (combined) {
-          applySpokenText(combined);
+        if (deltaWords.length > 0) {
+          applySpokenText(deltaWords.join(' '));
         }
       };
 
       rec.onerror = (event) => {
         const errCode = (event.error ?? '').toLowerCase();
 
-        // If hardware mic stream is active OR browser SpeechRec hit network/iframe/unsupported error,
-        // seamlessly switch to segmented MediaRecorder + AI audio transcription without losing audio!
-        if (
-          acquiredStream &&
-          (shouldFallbackToAudioRecorder(errCode) || errCode === 'not-allowed')
-        ) {
-          speechRecFatalRef.current = true;
-          try {
-            rec.stop();
-          } catch {
-            // ignore
-          }
-          startSegmentedMediaRecorder(acquiredStream);
+        if (shouldFallbackToAudioRecorder(errCode) || errCode === 'not-allowed') {
+          void fallbackToRecorder();
           return;
-        }
-
-        if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
-          speechRecFatalRef.current = true;
-          setMicWarning(describeMicrophoneError(errCode));
-          stopMicrophone(false);
-          return;
-        }
-
-        if (shouldFallbackToAudioRecorder(errCode)) {
-          speechRecFatalRef.current = true;
-          setMicWarning(describeMicrophoneError('unsupported'));
-          stopMicrophone(false);
         }
       };
 
@@ -772,16 +822,11 @@ export function SpeakingTestStudio({
           !speechRecFatalRef.current &&
           !autoCompletedRef.current
         ) {
-          processedFinalIndexRef.current = 0;
           speechRestartTimerRef.current = window.setTimeout(() => {
             try {
               launchSpeechRec();
             } catch {
-              if (acquiredStream) {
-                startSegmentedMediaRecorder(acquiredStream);
-              } else {
-                stopMicrophone(false);
-              }
+              void fallbackToRecorder();
             }
           }, 180);
         } else if (!keepListeningRef.current) {
@@ -793,12 +838,7 @@ export function SpeakingTestStudio({
         recognitionRef.current = rec;
         rec.start();
       } catch {
-        if (acquiredStream) {
-          startSegmentedMediaRecorder(acquiredStream);
-        } else {
-          setMicWarning(describeMicrophoneError());
-          stopMicrophone(false);
-        }
+        void fallbackToRecorder();
       }
     };
 
@@ -1004,32 +1044,32 @@ export function SpeakingTestStudio({
             </button>
             <p className="font-mono text-xs font-semibold text-blue-700">
               {locLevel.shortLabel} · Speaking Test #{activeTest.testNumber} ({activeTest.globalNumber}/
-              {TOTAL_SPEAKING_TESTS}) · {totalCount} Words
+              {TOTAL_SPEAKING_TESTS}) · {activeTest.genre} · {totalCount} Words
             </p>
             <h2 className="font-display text-2xl font-semibold text-slate-900">
               {activeTest.title}
             </h2>
           </div>
 
-          <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-xl border border-slate-200 bg-white">
-            <div className="px-4 py-2.5 text-center">
-              <p className="text-[11px] font-medium text-slate-500">Words Spoken</p>
+          <div className="grid w-full sm:w-auto grid-cols-3 divide-x divide-slate-200 rounded-xl border border-slate-200 bg-white">
+            <div className="px-2.5 py-2.5 sm:px-4 text-center">
+              <p className="text-[11px] font-medium text-slate-500 whitespace-nowrap">Words Spoken</p>
               <p
                 data-testid="speaking-words-matched-count"
-                className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-emerald-700"
+                className="mt-0.5 font-mono text-sm sm:text-lg font-semibold tabular-nums text-emerald-700 whitespace-nowrap"
               >
                 {matchedCount}/{totalCount}
               </p>
             </div>
-            <div className="px-4 py-2.5 text-center">
-              <p className="text-[11px] font-medium text-slate-500">Accuracy</p>
-              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-slate-900">
+            <div className="px-2.5 py-2.5 sm:px-4 text-center">
+              <p className="text-[11px] font-medium text-slate-500 whitespace-nowrap">Accuracy</p>
+              <p className="mt-0.5 font-mono text-sm sm:text-lg font-semibold tabular-nums text-slate-900 whitespace-nowrap">
                 {progressPct}%
               </p>
             </div>
-            <div className="px-4 py-2.5 text-center">
-              <p className="text-[11px] font-medium text-slate-500">Timer · WPM</p>
-              <p className="mt-0.5 font-mono text-lg font-semibold tabular-nums text-blue-700">
+            <div className="px-2.5 py-2.5 sm:px-4 text-center">
+              <p className="text-[11px] font-medium text-slate-500 whitespace-nowrap">Timer · WPM</p>
+              <p className="mt-0.5 font-mono text-sm sm:text-lg font-semibold tabular-nums text-blue-700 whitespace-nowrap">
                 {formatDuration(elapsedSeconds)} · {liveWpm}
               </p>
             </div>
@@ -1087,30 +1127,37 @@ export function SpeakingTestStudio({
                 data-testid="speaking-mic-status"
                 className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-900"
               >
-                <svg
-                  className="h-4 w-7"
-                  viewBox="0 0 28 16"
-                  aria-hidden="true"
-                >
-                  {[0, 1, 2, 3, 4].map((barIdx) => {
-                    const threshold = barIdx * 18;
-                    const active = micLevel > threshold;
-                    const barHeight = active
-                      ? Math.max(4, Math.min(16, Math.round((micLevel / 100) * 14) + (barIdx % 2 === 0 ? 2 : 0)))
-                      : 4;
-                    return (
-                      <rect
-                        key={barIdx}
-                        x={barIdx * 6}
-                        y={16 - barHeight}
-                        width="4"
-                        height={barHeight}
-                        rx="1.5"
-                        fill={active ? '#059669' : '#A7F3D0'}
-                      />
-                    );
-                  })}
-                </svg>
+                {micEngine === 'recorder' ? (
+                  <svg
+                    className="h-4 w-7"
+                    viewBox="0 0 28 16"
+                    aria-hidden="true"
+                  >
+                    {[0, 1, 2, 3, 4].map((barIdx) => {
+                      const threshold = barIdx * 18;
+                      const active = micLevel > threshold;
+                      const barHeight = active
+                        ? Math.max(4, Math.min(16, Math.round((micLevel / 100) * 14) + (barIdx % 2 === 0 ? 2 : 0)))
+                        : 4;
+                      return (
+                        <rect
+                          key={barIdx}
+                          x={barIdx * 6}
+                          y={16 - barHeight}
+                          width="4"
+                          height={barHeight}
+                          rx="1.5"
+                          fill={active ? '#059669' : '#A7F3D0'}
+                        />
+                      );
+                    })}
+                  </svg>
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="h-2.5 w-2.5 rounded-full bg-emerald-600 animate-pulse"
+                  />
+                )}
                 <span>
                   {isTranscribing
                     ? 'Matching spoken words...'
@@ -1177,7 +1224,7 @@ export function SpeakingTestStudio({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 text-xs text-slate-500">
             <span>
-              Read every word in the 200-word passage aloud. Each word turns{' '}
+              Read every word of this 200-word story aloud. Each word and number turns{' '}
               <strong className="text-emerald-700">green</strong> as you say it.
             </span>
             <span className="font-mono tabular-nums text-slate-700">
@@ -1302,33 +1349,76 @@ export function SpeakingTestStudio({
         </div>
       </div>
 
-      {/* Search Bar */}
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type="search"
-            data-testid="speaking-test-search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={`Search all ${SPEAKING_TESTS_PER_LEVEL} ${t.levels[selectedLevel].shortLabel} speaking tests (200 words each)...`}
-            className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
-          />
+      {/* Search & Story Genre Filter */}
+      <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              data-testid="speaking-test-search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={`Search all ${SPEAKING_TESTS_PER_LEVEL} ${t.levels[selectedLevel].shortLabel} story speaking tests (200 words each)...`}
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+            />
+          </div>
+          <p className="text-xs font-medium text-slate-600 whitespace-nowrap">
+            {filteredTests.length}/{SPEAKING_TESTS_PER_LEVEL} · {STORY_GENRES.length} Story Kinds ·{' '}
+            {SPEAKING_TEST_WORD_TARGET} Words Each
+          </p>
         </div>
-        <p className="text-xs font-medium text-slate-600 whitespace-nowrap">
-          {TOTAL_SPEAKING_TESTS} Speaking Tests · {SPEAKING_TEST_WORD_TARGET} Words Each
-        </p>
+
+        <div
+          data-testid="speaking-genre-filter"
+          className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3"
+        >
+          <button
+            type="button"
+            data-testid="speaking-genre-all"
+            onClick={() => setSelectedGenre('all')}
+            className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              selectedGenre === 'all'
+                ? 'border-blue-700 bg-blue-50 text-blue-900'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            All Kinds
+          </button>
+          {STORY_GENRES.map((genre) => {
+            const active = selectedGenre === genre;
+            const slug = genre.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+            return (
+              <button
+                key={genre}
+                type="button"
+                data-testid={`speaking-genre-${slug}`}
+                onClick={() => setSelectedGenre(genre)}
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  active
+                    ? 'border-blue-700 bg-blue-50 text-blue-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {genre}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* 50 Tests Grid */}
       {filteredTests.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white p-8 text-center space-y-3">
           <p className="text-sm text-slate-600">
-            {t.curriculum.noMatches(searchQuery)}
+            {t.curriculum.noMatches(searchQuery || selectedGenre)}
           </p>
           <button
             type="button"
-            onClick={() => setSearchQuery('')}
+            onClick={() => {
+              setSearchQuery('');
+              setSelectedGenre('all');
+            }}
             className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
           >
             {t.curriculum.resetFilters}
@@ -1358,13 +1448,13 @@ export function SpeakingTestStudio({
               >
                 <div className="space-y-2">
                   <p className="font-mono text-[11px] font-semibold text-blue-700">
-                    Test #{item.testNumber} · Global #{item.globalNumber}/{TOTAL_SPEAKING_TESTS} ·{' '}
-                    {item.wordCount} Words
+                    Test #{item.testNumber} · {item.genre} · {item.wordCount} Words
                   </p>
                   <h3 className="font-display text-base font-semibold leading-snug text-slate-900">
                     {item.title}
                   </h3>
                   <p className="text-xs text-slate-500">
+                    Global #{item.globalNumber}/{TOTAL_SPEAKING_TESTS} ·{' '}
                     {t.curriculum.moduleOption(item.moduleIndex, item.moduleTitle)}
                   </p>
                 </div>

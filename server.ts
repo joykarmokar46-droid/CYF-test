@@ -1251,6 +1251,136 @@ ${JSON.stringify(indexedInput)}`;
     }
   });
 
+  // Open-Ended Exam Writing Topic Evaluation (Verb & Grammar Accuracy + Topic Marks via Gemini Interactions API)
+  app.post('/api/evaluate-writing', async (req, res) => {
+    if (!requireGeminiKey(res)) return;
+    const { levelId, items } = req.body as {
+      levelId?: string;
+      items?: {
+        taskId: string;
+        title: string;
+        prompt: string;
+        minLines: number;
+        responseText: string;
+        linesWritten: number;
+        wordCount: number;
+      }[];
+    };
+
+    if (!Array.isArray(items) || items.length === 0) {
+      res.status(400).json({ error: 'Writing items are required for evaluation.' });
+      return;
+    }
+
+    const sanitizedItems = items
+      .filter((it) => it && typeof it.taskId === 'string' && typeof it.responseText === 'string')
+      .slice(0, 4)
+      .map((it) => ({
+        taskId: it.taskId,
+        title: String(it.title || '').slice(0, 140),
+        prompt: String(it.prompt || '').slice(0, 320),
+        minLines: Number(it.minLines) || 3,
+        linesWritten: Number(it.linesWritten) || 1,
+        wordCount: Number(it.wordCount) || 0,
+        responseText: it.responseText.trim().slice(0, 2000),
+      }));
+
+    if (sanitizedItems.length === 0) {
+      res.json({ evaluations: [] });
+      return;
+    }
+
+    try {
+      const prompt = `You are a strict, fair English examination grader at Create Your Future (CYF).
+Learner Level: ${levelId || 'beginner'}.
+
+Evaluate each learner writing response below for:
+1. grammarMarks (0 to 50): Check verb tense consistency, subject-verb agreement, auxiliary/modal verbs, articles, and sentence grammar. Deduct 7-10 marks per clear verb/grammar mistake; give 46-50 if clean and accurate.
+2. topicMarks (0 to 20): Check if the learner genuinely wrote about the given topic with clear ideas and structure.
+3. grammarCorrect (boolean): true ONLY if all verbs and grammar are correct (0 errors).
+4. findings (array of 1 to 5 items): Each item has:
+   - status: "correct" or "incorrect"
+   - category: one of "Verb Tense", "Subject-Verb Agreement", "Auxiliary / Modal Verb", "Grammar & Articles", "Sentence Mechanics"
+   - excerpt: short exact phrase from the learner's writing (optional for positive confirmation)
+   - correction: corrected English phrase when status is "incorrect" (optional)
+   - message: concise plain-English explanation of what is correct or incorrect.
+5. feedback: 1-2 helpful sentences summarizing verb/grammar accuracy and how well the learner covered the topic.
+
+Items to evaluate:
+${JSON.stringify(sanitizedItems)}`;
+
+      const interaction = await retryTransientCall(
+        () =>
+          ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: prompt,
+            store: false,
+            generation_config: { thinking_level: 'low' },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  evaluations: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        taskId: { type: 'string' },
+                        grammarMarks: { type: 'integer' },
+                        topicMarks: { type: 'integer' },
+                        grammarCorrect: { type: 'boolean' },
+                        feedback: { type: 'string' },
+                        findings: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            properties: {
+                              status: { type: 'string' },
+                              category: { type: 'string' },
+                              excerpt: { type: 'string' },
+                              correction: { type: 'string' },
+                              message: { type: 'string' },
+                            },
+                            required: ['status', 'category', 'message'],
+                          },
+                        },
+                      },
+                      required: [
+                        'taskId',
+                        'grammarMarks',
+                        'topicMarks',
+                        'grammarCorrect',
+                        'findings',
+                        'feedback',
+                      ],
+                    },
+                  },
+                },
+                required: ['evaluations'],
+              },
+            },
+          }),
+        'gemini-4-hydrogen-writing-eval',
+        [0, 500, 1200],
+        12000
+      );
+
+      const parsed = JSON.parse(interaction.output_text?.trim() || '{"evaluations":[]}') as {
+        evaluations?: unknown[];
+      };
+      res.json({ evaluations: parsed.evaluations ?? [] });
+    } catch (err) {
+      console.warn('Writing evaluation error:', getErrorMessage(err));
+      const formatted = formatFriendlyApiError(err);
+      res.status(formatted.status).json({
+        errorCode: formatted.errorCode,
+        error: formatted.error,
+      });
+    }
+  });
+
   if (!isProduction) {
     const { createServer } = await import('vite');
     const vite = await createServer({

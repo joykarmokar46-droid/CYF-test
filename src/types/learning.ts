@@ -88,7 +88,65 @@ export interface ExamQuestion {
   explanation: string;
 }
 
-export type ExamCategory = ExamQuestion['category'];
+export type ExamCategory = ExamQuestion['category'] | 'Writing';
+
+export type WritingTaskType =
+  | 'topic'
+  | 'experience'
+  | 'dialogue'
+  | 'opinion';
+
+export interface ExamWritingTask {
+  id: string;
+  partNumber: 1 | 2 | 3 | 4;
+  taskType: WritingTaskType;
+  title: string;
+  prompt: string;
+  contextText?: string;
+  topicKeywords: string[];
+  minLines: number;
+  minWords: number;
+  maxMarks: number;
+  modelAnswer: string;
+  rubricHint: string;
+}
+
+export interface GrammarCheckFinding {
+  status: 'correct' | 'incorrect';
+  category:
+    | 'Verb Tense'
+    | 'Subject-Verb Agreement'
+    | 'Auxiliary / Modal Verb'
+    | 'Grammar & Articles'
+    | 'Sentence Mechanics';
+  excerpt?: string;
+  correction?: string;
+  message: string;
+}
+
+export interface WritingTaskAttemptReview {
+  taskId: string;
+  partNumber: 1 | 2 | 3 | 4;
+  title: string;
+  prompt: string;
+  responseText: string;
+  linesWritten: number;
+  minLines: number;
+  wordCount: number;
+  minWords: number;
+  marksEarned: number;
+  maxMarks: number;
+  grammarMarks: number;
+  lineMarks: number;
+  topicMarks: number;
+  scorePercent: number;
+  passed: boolean;
+  grammarCorrect: boolean;
+  findings: GrammarCheckFinding[];
+  feedback: string;
+  modelAnswer: string;
+  evaluatedBy?: 'ai' | 'local';
+}
 
 export interface CategoryAccuracy {
   category: ExamCategory;
@@ -127,6 +185,7 @@ export interface ExamAttemptResult {
     isCorrect: boolean;
     explanation: string;
   }[];
+  writingBreakdown?: WritingTaskAttemptReview[];
 }
 
 export interface PracticeExam {
@@ -140,6 +199,7 @@ export interface PracticeExam {
   objective: string;
   lessonId: string;
   questions: ExamQuestion[];
+  writingParts?: ExamWritingTask[];
 }
 
 export interface PracticeExamSummary {

@@ -57,10 +57,13 @@ import {
   getAllVocabularyEntries,
   getVocabularyForLevel,
 } from '../data/vocabularyCatalog';
+import { getGateWritingTasks } from '../data/examWritingTasks';
 import {
+  buildCategoryBreakdown,
   calculateStreak,
   createInitialProgress,
   evaluateExam,
+  finalizeExamWithEvaluatedWriting,
   getAllExamResultCards,
   getLast7DaysActivity,
   getNextRecommendedLessonId,
@@ -82,16 +85,26 @@ import {
   getSpeakingTestsForLevel,
   SPEAKING_TESTS_PER_LEVEL,
   SPEAKING_TEST_WORD_TARGET,
+  STORY_GENRES,
   TOTAL_SPEAKING_TESTS,
 } from '../data/speakingTests';
 import {
   describeMicrophoneError,
   evaluateSpeakingTestResult,
+  extractIncrementalSpokenDelta,
   matchSpokenTranscriptToScript,
   normalizeAudioMimeType,
   shouldFallbackToAudioRecorder,
   tokenizeScriptWords,
+  tokenizeSpokenTranscript,
 } from './speakingTestMatcher';
+import {
+  checkVerbAndGrammar,
+  countWritingLines,
+  countWritingWords,
+  evaluateWritingTask,
+  WRITING_PASS_THRESHOLD,
+} from './writingEvaluator';
 
 test('curriculum contains exactly 100 distinct lessons per level (400 total)', () => {
   assert.equal(CURRICULUM_BY_LEVEL.beginner.length, 100);
@@ -979,3 +992,305 @@ test('speaking microphone helpers normalize MIME types, select recorder fallback
   assert.equal(serverSrc.includes("'/api/speech-transcribe'"), true);
   assert.equal(serverSrc.includes("'gemini-3.5-transcribe'"), true);
 });
+
+test('speaking matcher turns numbers green both ways, isolates repeated "the", and uses stories', () => {
+  // 1. Bidirectional numbers & ordinals
+  const numScript =
+    'At 7:30 on her 1st trip, Maya bought 25 notebooks and two hundred stamps, then waited 15 minutes at gate 8.';
+  const numTokens = tokenizeScriptWords(numScript);
+
+  const spokenNumRes = matchSpokenTranscriptToScript(
+    numTokens,
+    'at seven thirty on her first trip maya bought twenty five notebooks and 200 stamps then waited fifteen minutes at gate eight',
+    new Set(),
+    0
+  );
+  assert.equal(spokenNumRes.matchedIndices.size, numTokens.length);
+
+  // Reverse direction: script uses written words ("twenty five"), mobile STT emits digits ("25")
+  const writtenScriptTokens = tokenizeScriptWords('She counted twenty five coins and two hundred tickets.');
+  const mobileDigitRes = matchSpokenTranscriptToScript(
+    writtenScriptTokens,
+    'she counted 25 coins and 200 tickets',
+    new Set(),
+    0
+  );
+  assert.equal(mobileDigitRes.matchedIndices.size, writtenScriptTokens.length);
+
+  // 2. Saying "the" once only highlights ONE matching "the", NOT later occurrences of "the"
+  const theTokens = tokenizeScriptWords(
+    'The boy walked past the baker toward the bridge while the train crossed the river.'
+  );
+  // Expect "the" at indices: 0, 3, 6, 9, 12
+  const afterFirstThe = matchSpokenTranscriptToScript(theTokens, 'the', new Set(), 0);
+  assert.deepEqual([...afterFirstThe.matchedIndices], [0]);
+
+  // Saying "the" again when cursor is at index 1 ("boy") MUST NOT match index 3, 6, 9, or 12
+  const isolatedSecondThe = matchSpokenTranscriptToScript(
+    theTokens,
+    'the',
+    afterFirstThe.matchedIndices,
+    afterFirstThe.cursorIndex
+  );
+  assert.deepEqual([...isolatedSecondThe.matchedIndices], [0]);
+
+  // Even when jumping ahead or after saying "the boy walked", no later "the" turns green early
+  const phraseRes = matchSpokenTranscriptToScript(theTokens, 'the boy walked past', new Set(), 0);
+  assert.deepEqual([...phraseRes.matchedIndices], [0, 1, 2, 3]);
+  const extraThe = matchSpokenTranscriptToScript(
+    theTokens,
+    'the',
+    phraseRes.matchedIndices,
+    phraseRes.cursorIndex
+  );
+  // Must stay at [0,1,2,3], NOT jump to 4 ("the" at index 4) before "the baker" or at cursor? Wait index 4 IS cursor!
+  // Let's check exact index 4 ("the") vs 7 ("the"), 10 ("the"), 13 ("the")!
+  assert.equal(extraThe.matchedIndices.has(7), false);
+  assert.equal(extraThe.matchedIndices.has(10), false);
+  assert.equal(extraThe.matchedIndices.has(13), false);
+
+  // 3. Incremental SpeechRecognition delta strips previously processed interim words
+  const h1 = tokenizeSpokenTranscript('the');
+  const h2 = tokenizeSpokenTranscript('the boy');
+  const h3 = tokenizeSpokenTranscript('the boy walked');
+  assert.deepEqual(extractIncrementalSpokenDelta([], h1), ['the']);
+  assert.deepEqual(extractIncrementalSpokenDelta(h1, h2), ['boy']);
+  assert.deepEqual(extractIncrementalSpokenDelta(h2, h3), ['walked']);
+  assert.deepEqual(extractIncrementalSpokenDelta(h3, h3), []);
+
+  // 4. All 200 speaking tests are genuinely distinct 200-word stories across 10 genres
+  const allStories = getAllSpeakingTests();
+  assert.equal(allStories.length, 200);
+  assert.equal(new Set(allStories.map((s) => s.title)).size, 200);
+
+  for (const level of ['beginner', 'intermediate', 'expert', 'advanced'] as const) {
+    const perLevel = getSpeakingTestsForLevel(level);
+    const levelGenres = new Set(perLevel.map((s) => s.genre));
+    assert.equal(
+      levelGenres.size,
+      STORY_GENRES.length,
+      `${level} should span all ${STORY_GENRES.length} story genres`
+    );
+  }
+
+  const openingSixWords = new Set<string>();
+  for (const story of allStories) {
+    assert.equal(story.script.includes('Welcome to speaking test'), false);
+    assert.equal(story.script.includes('Early on Tuesday morning'), false);
+    assert.equal(story.script.includes('small green umbrella'), false);
+    assert.equal(story.script.includes('warm cup of hot tea'), false);
+    assert.equal(/[!?.][A-Za-z]/.test(story.script), false, `${story.id} has missing space after punctuation`);
+    const sents = story.script.split(/(?<=[.!?])\s+/).map((x) => x.trim().toLowerCase());
+    assert.equal(new Set(sents).size, sents.length, `${story.id} contains a duplicate sentence`);
+    const storyTokens = tokenizeScriptWords(story.script);
+    assert.equal(storyTokens.length, 200, `${story.id} has ${storyTokens.length} words instead of 200`);
+    assert.equal(story.script.split(/\n{2,}/).length, 3, `${story.id} should have 3 paragraphs`);
+    const prefix = storyTokens
+      .slice(0, 6)
+      .map((w) => w.normalized)
+      .join(' ');
+    openingSixWords.add(prefix);
+  }
+  assert.equal(openingSixWords.size, 200, 'Every speaking story should have a unique 6-word opening');
+});
+
+test('every gate exam and all 400 practice exams include 4 topic-based writing parts with verb/grammar, line count, and marks evaluation', () => {
+  // 1. All 4 level gate exams include 4 distinct writing topics (Parts 1..4) and rotate on retakes
+  for (const level of ['beginner', 'intermediate', 'expert', 'advanced'] as const) {
+    const attempt1 = getGateWritingTasks(level, 1);
+    const attempt2 = getGateWritingTasks(level, 2);
+    assert.equal(attempt1.length, 4);
+    assert.equal(attempt2.length, 4);
+    assert.deepEqual(
+      attempt1.map((t) => t.partNumber),
+      [1, 2, 3, 4]
+    );
+    assert.notDeepEqual(
+      attempt1.map((t) => t.title),
+      attempt2.map((t) => t.title)
+    );
+    for (const task of [...attempt1, ...attempt2]) {
+      assert.ok(task.prompt.trim().length > 10);
+      assert.ok(task.minLines >= 3);
+      assert.ok(task.minWords >= 12);
+      assert.equal(task.maxMarks, 100);
+      assert.ok(task.topicKeywords.length >= 3);
+      assert.ok(task.modelAnswer.trim().length > 10);
+    }
+  }
+
+  // 2. Every single one of the 400 practice exams includes 4 topic-based writing parts
+  for (const level of ['beginner', 'intermediate', 'expert', 'advanced'] as const) {
+    for (let examNum = 1; examNum <= PRACTICE_EXAMS_PER_LEVEL; examNum += 1) {
+      const pExam = getPracticeExam(level, examNum, 1);
+      assert.equal(pExam.questions.length, 5);
+      assert.equal(pExam.writingParts?.length, 4, `${pExam.id} should have 4 writingParts`);
+      assert.deepEqual(
+        pExam.writingParts?.map((t) => t.partNumber),
+        [1, 2, 3, 4]
+      );
+      for (const task of pExam.writingParts ?? []) {
+        assert.ok(task.minLines >= 3);
+        assert.ok(task.minWords >= 12);
+        assert.equal(task.maxMarks, 100);
+        assert.ok(task.modelAnswer.trim().length > 10);
+      }
+    }
+  }
+
+  // 3. Line counter works for both newline-separated lines and sentences while blocking 1-word-newline spam
+  assert.equal(
+    countWritingLines('I wake up early every day.\nI brush my teeth and drink water.\nThen I go to work on foot.'),
+    3
+  );
+  assert.equal(
+    countWritingLines('I wake up early every day. I eat breakfast at seven. Then I walk to school.'),
+    3
+  );
+  assert.equal(countWritingLines('Hi\nGo\nYes\nNo\nOk'), 1);
+
+  // 4. Verb & grammar checker flags incorrect verbs and confirms correct verbs
+  const brokenGrammar = checkVerbAndGrammar(
+    "Yesterday I go to the park. She don't likes reading books. They was very happy."
+  );
+  assert.equal(brokenGrammar.grammarCorrect, false);
+  const brokenIssues = brokenGrammar.findings.filter((f) => f.status === 'incorrect');
+  assert.ok(brokenIssues.length >= 3);
+  assert.ok(brokenIssues.some((f) => f.category === 'Verb Tense'));
+  assert.ok(brokenIssues.some((f) => f.category === 'Auxiliary / Modal Verb'));
+  assert.ok(brokenIssues.some((f) => f.category === 'Subject-Verb Agreement'));
+
+  const cleanGrammar = checkVerbAndGrammar(
+    'Every morning I wake up at six.\nI drink warm tea and read the news.\nThen I walk to work with my friend.'
+  );
+  assert.equal(cleanGrammar.grammarCorrect, true);
+  assert.equal(cleanGrammar.totalPenalty, 0);
+  assert.ok(cleanGrammar.findings.some((f) => f.status === 'correct'));
+
+  // 5. Writing evaluator grades verb/grammar (50), lines written (30), and topic completeness (20) out of 100 marks
+  const sampleTask = getGateWritingTasks('beginner', 1)[0];
+  assert.equal(countWritingWords(sampleTask.modelAnswer) >= sampleTask.minWords, true);
+
+  const emptyReview = evaluateWritingTask(sampleTask, '');
+  assert.equal(emptyReview.marksEarned, 0);
+  assert.equal(emptyReview.maxMarks, 100);
+  assert.equal(emptyReview.linesWritten, 0);
+  assert.equal(emptyReview.scorePercent, 0);
+  assert.equal(emptyReview.passed, false);
+
+  const spamReview = evaluateWritingTask(
+    sampleTask,
+    'The the the the the the the the morning wake work.'
+  );
+  assert.equal(spamReview.passed, false);
+  assert.ok(spamReview.marksEarned <= 30);
+
+  const shortOneLineReview = evaluateWritingTask(sampleTask, 'I wake up.');
+  assert.equal(shortOneLineReview.passed, false);
+  assert.equal(shortOneLineReview.linesWritten, 1);
+
+  const errorFilledReview = evaluateWritingTask(
+    sampleTask,
+    "Yesterday I go to the office.\nHe don't likes morning tea.\nThey was very tired."
+  );
+  assert.equal(errorFilledReview.grammarCorrect, false);
+  assert.ok(errorFilledReview.grammarMarks < 50);
+  assert.equal(errorFilledReview.lineMarks, 30);
+  assert.ok(errorFilledReview.findings.some((f) => f.status === 'incorrect'));
+
+  const strongReview = evaluateWritingTask(sampleTask, sampleTask.modelAnswer);
+  assert.ok(strongReview.marksEarned >= 90);
+  assert.equal(strongReview.lineMarks, 30);
+  assert.equal(strongReview.grammarCorrect, true);
+  assert.ok(strongReview.scorePercent >= WRITING_PASS_THRESHOLD);
+  assert.equal(strongReview.passed, true);
+
+  // 6. Gate exam combined evaluation: 12 MCQs + 4 Writing = 16 items + Writing category bar + finalizeExamWithEvaluatedWriting
+  const gateQuestions = LEVEL_EXAMS.beginner;
+  const gateWriting = getGateWritingTasks('beginner', 1);
+  const allCorrectMcq: Record<string, number> = {};
+  gateQuestions.forEach((q) => {
+    allCorrectMcq[q.id] = q.correctIndex;
+  });
+  const writingAnswers: Record<string, string> = {};
+  gateWriting.forEach((w) => {
+    writingAnswers[w.id] = w.modelAnswer;
+  });
+
+  const fullGateResult = evaluateExam(
+    'beginner',
+    gateQuestions,
+    allCorrectMcq,
+    '2026-12-16T08:00:00.000Z',
+    gateWriting,
+    writingAnswers
+  );
+  assert.equal(fullGateResult.totalCount, 16);
+  assert.equal(fullGateResult.correctCount, 16);
+  assert.equal(fullGateResult.scorePercent, 100);
+  assert.equal(fullGateResult.passed, true);
+  assert.equal(fullGateResult.writingBreakdown?.length, 4);
+
+  const finalizedPartial = finalizeExamWithEvaluatedWriting(
+    fullGateResult,
+    (fullGateResult.writingBreakdown ?? []).map((item, idx) =>
+      idx === 0 ? { ...item, marksEarned: 45, scorePercent: 45, passed: false, grammarCorrect: false } : item
+    )
+  );
+  assert.equal(finalizedPartial.correctCount, 15);
+  assert.equal(finalizedPartial.totalCount, 16);
+  assert.equal(finalizedPartial.scorePercent, 94);
+
+  const gateBreakdown = buildCategoryBreakdown(fullGateResult);
+  const writingCat = gateBreakdown.find((c) => c.category === 'Writing');
+  assert.deepEqual(writingCat, { category: 'Writing', correct: 4, total: 4 });
+
+  // 7. Practice exam combined evaluation: 5 MCQs + 4 Writing = 9 items
+  const practice1 = getPracticeExam('beginner', 1, 1);
+  const pMcqAnswers: Record<string, number> = {};
+  practice1.questions.forEach((q) => {
+    pMcqAnswers[q.id] = q.correctIndex;
+  });
+  const pWritingAnswers: Record<string, string> = {};
+  (practice1.writingParts ?? []).forEach((w) => {
+    pWritingAnswers[w.id] = w.modelAnswer;
+  });
+
+  const practiceResult = evaluateExam(
+    'beginner',
+    practice1.questions,
+    pMcqAnswers,
+    '2026-12-16T08:05:00.000Z',
+    practice1.writingParts ?? [],
+    pWritingAnswers
+  );
+  assert.equal(practiceResult.totalCount, 9);
+  assert.equal(practiceResult.correctCount, 9);
+  assert.equal(practiceResult.scorePercent, 100);
+  const pBreakdown = buildCategoryBreakdown(practiceResult);
+  assert.deepEqual(
+    pBreakdown.find((c) => c.category === 'Writing'),
+    { category: 'Writing', correct: 4, total: 4 }
+  );
+
+  // 8. Record & verify persistence across sanitizeProgress
+  let progress = createInitialProgress('Writing Exam Learner');
+  progress = recordExamAttempt(progress, fullGateResult, '2026-12-16');
+  progress = recordPracticeExamAttempt(progress, practice1.id, practiceResult.scorePercent, '2026-12-16', {
+    correctCount: practiceResult.correctCount,
+    totalCount: practiceResult.totalCount,
+    title: `#1 · ${practice1.title}`,
+    attemptedAt: practiceResult.attemptedAt,
+    categoryBreakdown: pBreakdown,
+  });
+
+  const restored = sanitizeProgress(JSON.parse(JSON.stringify(progress)));
+  const cards = getAllExamResultCards(restored);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].totalCount, 9);
+  assert.equal(cards[1].totalCount, 16);
+  assert.ok(cards[0].categoryBreakdown?.some((c) => c.category === 'Writing' && c.total === 4));
+  assert.ok(cards[1].categoryBreakdown?.some((c) => c.category === 'Writing' && c.total === 4));
+});
+
+

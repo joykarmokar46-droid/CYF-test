@@ -4,10 +4,13 @@ import type {
   ExamAttemptResult,
   ExamCategory,
   ExamQuestion,
+  ExamWritingTask,
   LevelId,
   SavedExamResultCard,
   UserProgress,
+  WritingTaskAttemptReview,
 } from '../types/learning';
+import { evaluateWritingTask } from './writingEvaluator';
 
 export const LEVEL_ORDER: LevelId[] = [
   'beginner',
@@ -91,9 +94,11 @@ export function evaluateExam(
   levelId: LevelId,
   questions: ExamQuestion[],
   selectedAnswers: Record<string, number>,
-  attemptedAt: string = new Date().toISOString()
+  attemptedAt: string = new Date().toISOString(),
+  writingTasks: ExamWritingTask[] = [],
+  writingResponses: Record<string, string> = {}
 ): ExamAttemptResult {
-  if (questions.length === 0) {
+  if (questions.length === 0 && writingTasks.length === 0) {
     return {
       levelId,
       scorePercent: 0,
@@ -102,6 +107,7 @@ export function evaluateExam(
       passed: false,
       attemptedAt,
       breakdown: [],
+      writingBreakdown: [],
     };
   }
 
@@ -121,15 +127,45 @@ export function evaluateExam(
     };
   });
 
-  const scorePercent = Math.round((correctCount / questions.length) * 100);
+  const writingBreakdown = writingTasks.map((task) => {
+    const review = evaluateWritingTask(task, writingResponses[task.id] ?? '');
+    if (review.passed) correctCount += 1;
+    return review;
+  });
+
+  const totalCount = questions.length + writingTasks.length;
+  const scorePercent = totalCount > 0 ? Math.round((correctCount / totalCount) * 100) : 0;
+
   return {
     levelId,
     scorePercent,
     correctCount,
-    totalCount: questions.length,
+    totalCount,
     passed: scorePercent >= PASS_THRESHOLD,
     attemptedAt,
     breakdown,
+    ...(writingBreakdown.length > 0 ? { writingBreakdown } : {}),
+  };
+}
+
+export function finalizeExamWithEvaluatedWriting(
+  baseResult: ExamAttemptResult,
+  writingBreakdown: WritingTaskAttemptReview[]
+): ExamAttemptResult {
+  const mcqCorrect = baseResult.breakdown.filter((b) => b.isCorrect).length;
+  const writingPassed = writingBreakdown.filter((w) => w.passed).length;
+  const totalCount = baseResult.breakdown.length + writingBreakdown.length;
+  const correctCount = mcqCorrect + writingPassed;
+  const scorePercent =
+    totalCount > 0 ? Math.round((correctCount / totalCount) * 100) : 0;
+
+  return {
+    ...baseResult,
+    correctCount,
+    totalCount,
+    scorePercent,
+    passed: scorePercent >= PASS_THRESHOLD,
+    writingBreakdown,
   };
 }
 
@@ -270,6 +306,7 @@ const CATEGORY_ORDER: ExamCategory[] = [
   'Vocabulary',
   'Structure',
   'Comprehension',
+  'Writing',
 ];
 
 export function buildCategoryBreakdown(result: ExamAttemptResult): CategoryAccuracy[] {
@@ -279,6 +316,12 @@ export function buildCategoryBreakdown(result: ExamAttemptResult): CategoryAccur
     curr.total += 1;
     if (item.isCorrect) curr.correct += 1;
     tally.set(item.category, curr);
+  }
+  if (result.writingBreakdown && result.writingBreakdown.length > 0) {
+    tally.set('Writing', {
+      correct: result.writingBreakdown.filter((w) => w.passed).length,
+      total: result.writingBreakdown.length,
+    });
   }
   const out: CategoryAccuracy[] = [];
   for (const cat of CATEGORY_ORDER) {

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Lock,
+  PenLine,
   RotateCcw,
   Search,
   Sparkles,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useUiLanguageMeta } from '../context/UiLanguageContext';
+import { getGateWritingTasks } from '../data/examWritingTasks';
 import { selectExamQuestionsForAttempt } from '../data/exams';
 import { LEVEL_LIST } from '../data/levelsMeta';
 import {
@@ -28,6 +30,7 @@ import {
 import type {
   ExamAttemptResult,
   ExamQuestion,
+  ExamWritingTask,
   LevelId,
   PracticeExam,
   SavedExamResultCard,
@@ -48,11 +51,18 @@ import {
 import {
   buildCategoryBreakdown,
   evaluateExam,
+  finalizeExamWithEvaluatedWriting,
   getNextLevel,
   isLevelUnlocked,
   PASS_THRESHOLD,
   type PracticeResultDetails,
 } from '../utils/progression';
+import {
+  countWritingLines,
+  countWritingWords,
+  evaluateWritingTasksWithAI,
+  WRITING_PASS_THRESHOLD,
+} from '../utils/writingEvaluator';
 import { OfficialResultCard } from './OfficialResultCard';
 
 interface ExamCenterProps {
@@ -77,11 +87,13 @@ type ActiveExamSession =
       levelId: LevelId;
       attemptNumber: number;
       questions: ExamQuestion[];
+      writingTasks: ExamWritingTask[];
     }
   | {
       kind: 'practice';
       exam: PracticeExam;
       attemptNumber: number;
+      writingTasks: ExamWritingTask[];
     };
 
 export function ExamCenter({
@@ -103,6 +115,8 @@ export function ExamCenter({
   const [activeSession, setActiveSession] = useState<ActiveExamSession | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
+  const [writingResponses, setWritingResponses] = useState<Record<string, string>>({});
+  const [submittingExam, setSubmittingExam] = useState(false);
   const [submittedResult, setSubmittedResult] = useState<ExamAttemptResult | null>(null);
 
   const [translatedExamMap, setTranslatedExamMap] = useState<Record<string, string>>({});
@@ -169,6 +183,7 @@ export function ExamCenter({
       activeSession.kind === 'gate'
         ? activeSession.questions
         : activeSession.exam.questions;
+    const writingTasks = activeSession.writingTasks;
     const sessionLevel =
       activeSession.kind === 'gate'
         ? activeSession.levelId
@@ -184,7 +199,7 @@ export function ExamCenter({
       ...readContentPackCache(cacheKey),
       ...builtin,
     };
-    const items = buildExamBatchItems(questions);
+    const items = buildExamBatchItems(questions, writingTasks);
 
     setTranslatedExamMap(cached);
     setExamTranslationError(null);
@@ -280,15 +295,18 @@ export function ExamCenter({
       combinedSeen,
       12
     );
+    const writingTasks = getGateWritingTasks(levelId, currentAttempt);
 
     setActiveSession({
       kind: 'gate',
       levelId,
       attemptNumber: currentAttempt,
       questions,
+      writingTasks,
     });
     setCurrentIndex(0);
     setSelectedAnswers({});
+    setWritingResponses({});
     setSubmittedResult(null);
   };
 
@@ -311,36 +329,61 @@ export function ExamCenter({
       kind: 'practice',
       exam,
       attemptNumber: nextAttempt,
+      writingTasks: exam.writingParts ?? [],
     });
     setCurrentIndex(0);
     setSelectedAnswers({});
+    setWritingResponses({});
     setSubmittedResult(null);
   };
 
-  const handleSubmitExam = () => {
-    if (!activeSession) return;
-    if (activeSession.kind === 'gate') {
-      const result = evaluateExam(
-        activeSession.levelId,
-        activeSession.questions,
-        selectedAnswers
+  const handleSubmitExam = async () => {
+    if (!activeSession || submittingExam) return;
+    setSubmittingExam(true);
+    try {
+      const submittedAt = new Date().toISOString();
+      const sessionLevel =
+        activeSession.kind === 'gate'
+          ? activeSession.levelId
+          : activeSession.exam.levelId;
+      const questions =
+        activeSession.kind === 'gate'
+          ? activeSession.questions
+          : activeSession.exam.questions;
+
+      let result = evaluateExam(
+        sessionLevel,
+        questions,
+        selectedAnswers,
+        submittedAt,
+        activeSession.writingTasks,
+        writingResponses
       );
+
+      if (result.writingBreakdown && result.writingBreakdown.length > 0) {
+        const aiVerified = await evaluateWritingTasksWithAI(
+          sessionLevel,
+          activeSession.writingTasks,
+          writingResponses,
+          result.writingBreakdown
+        );
+        result = finalizeExamWithEvaluatedWriting(result, aiVerified);
+      }
+
       setSubmittedResult(result);
-      onRecordExamResult(result);
-    } else {
-      const result = evaluateExam(
-        activeSession.exam.levelId,
-        activeSession.exam.questions,
-        selectedAnswers
-      );
-      setSubmittedResult(result);
-      onRecordPracticeResult(activeSession.exam.id, result.scorePercent, {
-        correctCount: result.correctCount,
-        totalCount: result.totalCount,
-        title: `#${activeSession.exam.examNumber} · ${activeSession.exam.title}`,
-        attemptedAt: result.attemptedAt,
-        categoryBreakdown: buildCategoryBreakdown(result),
-      });
+      if (activeSession.kind === 'gate') {
+        onRecordExamResult(result);
+      } else {
+        onRecordPracticeResult(activeSession.exam.id, result.scorePercent, {
+          correctCount: result.correctCount,
+          totalCount: result.totalCount,
+          title: `#${activeSession.exam.examNumber} · ${activeSession.exam.title}`,
+          attemptedAt: result.attemptedAt,
+          categoryBreakdown: buildCategoryBreakdown(result),
+        });
+      }
+    } finally {
+      setSubmittingExam(false);
     }
   };
 
@@ -400,9 +443,16 @@ export function ExamCenter({
     const sessionLevel = isGate ? activeSession.levelId : activeSession.exam.levelId;
     const locLevel = t.levels[sessionLevel];
     const questions = isGate ? activeSession.questions : activeSession.exam.questions;
+    const writingTasks = activeSession.writingTasks;
+    const totalSteps = questions.length + writingTasks.length;
     const nextLevel = isGate ? getNextLevel(sessionLevel) : null;
     const nextLoc = nextLevel ? t.levels[nextLevel] : null;
-    const answeredCount = Object.keys(selectedAnswers).length;
+    const answeredMcqCount = Object.keys(selectedAnswers).length;
+    const startedWritingCount = writingTasks.filter((task) => {
+      const text = writingResponses[task.id] ?? '';
+      return countWritingLines(text) >= task.minLines;
+    }).length;
+    const completedCount = answeredMcqCount + startedWritingCount;
     const examTitle = isGate
       ? locLevel.examTitle
       : `${locLevel.shortLabel} · #${activeSession.exam.examNumber} (${activeSession.exam.title})`;
@@ -584,15 +634,157 @@ export function ExamCenter({
               );
             })}
           </section>
+
+          {/* 4-Topic Writing Assessment Review (Verb/Grammar Check + Lines Written + Marks) */}
+          {submittedResult.writingBreakdown && submittedResult.writingBreakdown.length > 0 && (() => {
+            const totalMarksEarned = submittedResult.writingBreakdown.reduce(
+              (sum, w) => sum + w.marksEarned,
+              0
+            );
+            const totalMaxMarks = submittedResult.writingBreakdown.reduce(
+              (sum, w) => sum + w.maxMarks,
+              0
+            );
+            return (
+              <section className="space-y-4" data-testid="writing-review-section">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-slate-200 pt-6">
+                  <div>
+                    <h2 className="font-display text-xl font-semibold text-slate-900">
+                      Writing Topics Review ({submittedResult.writingBreakdown.length} Topics)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Verb & grammar accuracy check, lines written, and marks earned per topic (pass mark: {WRITING_PASS_THRESHOLD}/100)
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <span
+                      data-testid="writing-total-marks"
+                      className="font-mono text-sm font-semibold tabular-nums text-slate-900"
+                    >
+                      Total Writing Marks: {totalMarksEarned} / {totalMaxMarks}
+                    </span>
+                  </div>
+                </div>
+
+                {submittedResult.writingBreakdown.map((wItem) => (
+                  <article
+                    key={wItem.taskId}
+                    data-testid={`writing-review-part-${wItem.partNumber}`}
+                    className="rounded-xl border border-slate-200 bg-white p-5 space-y-3.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-slate-600">
+                        Writing Topic {wItem.partNumber} of {submittedResult.writingBreakdown?.length ?? 4} · {wItem.title}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="font-mono tabular-nums text-slate-700">
+                          {wItem.linesWritten}/{wItem.minLines} lines · {wItem.wordCount} words
+                        </span>
+                        <span
+                          data-testid={`writing-marks-${wItem.partNumber}`}
+                          className={`inline-flex items-center gap-1 font-mono font-semibold tabular-nums ${
+                            wItem.passed ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {wItem.passed ? (
+                            <CheckCircle2 className="h-4 w-4" />
+                          ) : (
+                            <XCircle className="h-4 w-4" />
+                          )}
+                          {wItem.marksEarned} / {wItem.maxMarks} Marks ·{' '}
+                          {wItem.passed ? t.exams.correct : 'Needs Work'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <p className="text-sm font-semibold text-slate-900">{wItem.prompt}</p>
+
+                    {/* Criteria Marks Strip */}
+                    <div className="grid grid-cols-3 gap-3 border-y border-slate-100 py-2.5 text-xs">
+                      <div>
+                        <p className="text-slate-500">Verb & Grammar</p>
+                        <p className="font-mono font-semibold tabular-nums text-slate-900">
+                          {wItem.grammarMarks} / 50 marks
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">Lines Written</p>
+                        <p className="font-mono font-semibold tabular-nums text-slate-900">
+                          {wItem.lineMarks} / 30 marks
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">Topic & Length</p>
+                        <p className="font-mono font-semibold tabular-nums text-slate-900">
+                          {wItem.topicMarks} / 20 marks
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-800 space-y-1">
+                      <p className="font-semibold text-slate-600">{t.exams.yourAnswer}</p>
+                      <p dir="ltr" className="whitespace-pre-line leading-relaxed">
+                        {wItem.responseText || t.exams.unanswered}
+                      </p>
+                    </div>
+
+                    {/* Verb & Grammar Findings: Correct vs Incorrect */}
+                    {wItem.findings.length > 0 && (
+                      <div className="space-y-1.5" data-testid={`writing-grammar-findings-${wItem.partNumber}`}>
+                        <p className="text-xs font-semibold text-slate-700">
+                          Verb & Grammar Check:
+                        </p>
+                        <ul className="space-y-1.5">
+                          {wItem.findings.map((finding, fIdx) => (
+                            <li
+                              key={`${wItem.taskId}-f-${fIdx}`}
+                              className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+                                finding.status === 'correct'
+                                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                                  : 'border-rose-200 bg-rose-50/80 text-rose-900'
+                              }`}
+                            >
+                              {finding.status === 'correct' ? (
+                                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                              ) : (
+                                <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                              )}
+                              <div className="space-y-0.5">
+                                <p>
+                                  <strong className="font-semibold">{finding.category}:</strong>{' '}
+                                  {finding.message}
+                                </p>
+                                {finding.status === 'incorrect' && finding.correction && (
+                                  <p dir="ltr" className="font-mono text-[11px] text-emerald-800">
+                                    Suggested fix: {finding.correction}
+                                  </p>
+                                )}
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <p className="text-xs text-slate-700">{wItem.feedback}</p>
+
+                    <p className="text-xs text-emerald-800">
+                      <strong>Sample Response:</strong>{' '}
+                      <span dir="ltr">{wItem.modelAnswer}</span>
+                    </p>
+                  </article>
+                ))}
+              </section>
+            );
+          })()}
         </div>
       );
     }
 
-    const q = questions[currentIndex];
-    const selected = selectedAnswers[q.id];
-    const qCat = tr(`q.${q.id}.category`, q.category);
-    const qPassage = q.passage ? tr(`q.${q.id}.passage`, q.passage) : undefined;
-    const qPrompt = tr(`q.${q.id}.prompt`, q.prompt);
+    const isWritingStep = currentIndex >= questions.length;
+    const writingIndex = currentIndex - questions.length;
+    const activeQuestion = !isWritingStep ? questions[currentIndex] : null;
+    const activeWritingTask = isWritingStep ? writingTasks[writingIndex] : null;
 
     return (
       <div className="mx-auto max-w-[820px] space-y-6 px-4 py-8 sm:px-6">
@@ -613,7 +805,9 @@ export function ExamCenter({
 
           <div className="text-right text-xs text-slate-600">
             <p className="font-mono font-semibold tabular-nums text-slate-900">
-              {t.exams.questionOf(currentIndex + 1, questions.length)}
+              {isWritingStep && activeWritingTask
+                ? `Writing Part ${activeWritingTask.partNumber} of ${writingTasks.length} (${currentIndex + 1}/${totalSteps})`
+                : `${t.exams.questionOf(currentIndex + 1, questions.length)} (${currentIndex + 1}/${totalSteps})`}
             </p>
             <p>
               {t.exams.attemptBadge(activeSession.attemptNumber)} ·{' '}
@@ -657,8 +851,11 @@ export function ExamCenter({
           </div>
         )}
 
-        {/* Question Step Strip */}
-        <div className="flex flex-wrap gap-1.5" aria-label="Question navigator">
+        {/* Question + Writing Step Navigator */}
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          aria-label="Exam section navigator"
+        >
           {questions.map((item, idx) => {
             const isAnswered = typeof selectedAnswers[item.id] === 'number';
             const isCurrent = idx === currentIndex;
@@ -680,99 +877,272 @@ export function ExamCenter({
               </button>
             );
           })}
-        </div>
 
-        {/* Question Card */}
-        <section
-          data-testid="active-exam-question-card"
-          data-question-id={q.id}
-          className="space-y-5 rounded-xl border border-slate-200 bg-white p-6"
-        >
-          <p className="text-xs font-medium text-slate-500">
-            {t.exams.sectionSelectOne(qCat)}
-          </p>
-
-          {qPassage && (
-            <blockquote className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm leading-relaxed text-slate-700">
-              {qPassage}
-            </blockquote>
-          )}
-
-          <h2
-            data-testid="active-question-prompt"
-            className="font-display text-xl font-semibold text-slate-900"
-          >
-            {qPrompt}
-          </h2>
-
-          <div className="space-y-2.5" role="radiogroup" aria-label={qPrompt}>
-            {q.options.map((opt, idx) => {
-              const checked = selected === idx;
-              return (
-                <button
-                  key={`${q.id}-${idx}-${opt}`}
-                  type="button"
-                  role="radio"
-                  dir="ltr"
-                  aria-checked={checked}
-                  onClick={() =>
-                    setSelectedAnswers((prev) => ({ ...prev, [q.id]: idx }))
-                  }
-                  className={`flex min-h-[48px] w-full items-center gap-3 rounded-lg border px-4 py-3 text-left text-sm transition-colors ${
-                    checked
-                      ? 'border-blue-700 bg-blue-50 font-medium text-blue-950'
-                      : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
-                  }`}
-                >
-                  <span
-                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border font-mono text-[11px] ${
-                      checked
-                        ? 'border-blue-700 bg-blue-700 text-white'
-                        : 'border-slate-300 text-slate-500'
+          {writingTasks.length > 0 && (
+            <>
+              <span aria-hidden="true" className="mx-1 h-5 w-px bg-slate-300" />
+              {writingTasks.map((wTask, wIdx) => {
+                const stepIdx = questions.length + wIdx;
+                const isCurrent = stepIdx === currentIndex;
+                const wText = writingResponses[wTask.id] ?? '';
+                const isReady = countWritingLines(wText) >= wTask.minLines;
+                return (
+                  <button
+                    key={wTask.id}
+                    type="button"
+                    data-testid={`exam-writing-step-${wTask.partNumber}`}
+                    onClick={() => setCurrentIndex(stepIdx)}
+                    aria-label={`Writing Part ${wTask.partNumber} of ${writingTasks.length}`}
+                    className={`h-9 min-w-[40px] rounded-lg px-2.5 font-mono text-xs font-semibold tabular-nums transition-colors ${
+                      isCurrent
+                        ? 'bg-blue-700 text-white'
+                        : isReady
+                          ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
+                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                     }`}
                   >
-                    {String.fromCharCode(65 + idx)}
+                    W{wTask.partNumber}
+                  </button>
+                );
+              })}
+            </>
+          )}
+        </div>
+
+        {/* Active MCQ Card OR Active Writing Part Card */}
+        {activeQuestion ? (
+          (() => {
+            const q = activeQuestion;
+            const selected = selectedAnswers[q.id];
+            const qCat = tr(`q.${q.id}.category`, q.category);
+            const qPassage = q.passage ? tr(`q.${q.id}.passage`, q.passage) : undefined;
+            const qPrompt = tr(`q.${q.id}.prompt`, q.prompt);
+
+            return (
+              <section
+                data-testid="active-exam-question-card"
+                data-question-id={q.id}
+                className="space-y-5 rounded-xl border border-slate-200 bg-white p-6"
+              >
+                <p className="text-xs font-medium text-slate-500">
+                  {t.exams.sectionSelectOne(qCat)}
+                </p>
+
+                {qPassage && (
+                  <blockquote className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm leading-relaxed text-slate-700">
+                    {qPassage}
+                  </blockquote>
+                )}
+
+                <h2
+                  data-testid="active-question-prompt"
+                  className="font-display text-xl font-semibold text-slate-900"
+                >
+                  {qPrompt}
+                </h2>
+
+                <div className="space-y-2.5" role="radiogroup" aria-label={qPrompt}>
+                  {q.options.map((opt, idx) => {
+                    const checked = selected === idx;
+                    return (
+                      <button
+                        key={`${q.id}-${idx}-${opt}`}
+                        type="button"
+                        role="radio"
+                        dir="ltr"
+                        aria-checked={checked}
+                        onClick={() =>
+                          setSelectedAnswers((prev) => ({ ...prev, [q.id]: idx }))
+                        }
+                        className={`flex min-h-[48px] w-full items-center gap-3 rounded-lg border px-4 py-3 text-left text-sm transition-colors ${
+                          checked
+                            ? 'border-blue-700 bg-blue-50 font-medium text-blue-950'
+                            : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border font-mono text-[11px] ${
+                            checked
+                              ? 'border-blue-700 bg-blue-700 text-white'
+                              : 'border-slate-300 text-slate-500'
+                          }`}
+                        >
+                          {String.fromCharCode(65 + idx)}
+                        </span>
+                        <span>{opt}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                  <button
+                    type="button"
+                    disabled={currentIndex === 0}
+                    onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+                    className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-45"
+                  >
+                    {t.exams.prevQuestion}
+                  </button>
+
+                  <div className="flex items-center gap-3">
+                    {currentIndex < totalSteps - 1 ? (
+                      <button
+                        type="button"
+                        data-testid="next-step-btn"
+                        onClick={() =>
+                          setCurrentIndex((i) => Math.min(totalSteps - 1, i + 1))
+                        }
+                        className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                      >
+                        {currentIndex === questions.length - 1
+                          ? 'Continue to Writing Part 1'
+                          : t.exams.nextQuestion}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={submittingExam}
+                        data-testid="submit-exam-btn"
+                        onClick={() => void handleSubmitExam()}
+                        className="rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+                      >
+                        {submittingExam
+                          ? 'Checking Verbs & Grammar...'
+                          : t.exams.submitExam(completedCount, totalSteps)}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </section>
+            );
+          })()
+        ) : activeWritingTask ? (
+          (() => {
+            const task = activeWritingTask;
+            const currentResponse = writingResponses[task.id] ?? '';
+            const linesWritten = countWritingLines(currentResponse);
+            const wordCount = countWritingWords(currentResponse);
+            const meetsLines = linesWritten >= task.minLines;
+            const wTitle = tr(`w.${task.id}.title`, task.title);
+            const wPrompt = tr(`w.${task.id}.prompt`, task.prompt);
+            const wHint = tr(`w.${task.id}.rubricHint`, task.rubricHint);
+
+            return (
+              <section
+                data-testid="active-exam-writing-card"
+                data-writing-id={task.id}
+                className="space-y-5 rounded-xl border border-slate-200 bg-white p-6"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
+                  <span className="inline-flex items-center gap-1.5 text-blue-700 font-semibold">
+                    <PenLine className="h-3.5 w-3.5" />
+                    Writing · Topic {task.partNumber} of {writingTasks.length} · {wTitle}
                   </span>
-                  <span>{opt}</span>
-                </button>
-              );
-            })}
-          </div>
+                  <div className="flex items-center gap-3 font-mono font-semibold tabular-nums">
+                    <span
+                      data-testid="writing-line-counter"
+                      className={meetsLines ? 'text-emerald-700' : 'text-slate-700'}
+                    >
+                      {linesWritten} / {task.minLines} lines
+                    </span>
+                    <span className="text-slate-300" aria-hidden="true">
+                      ·
+                    </span>
+                    <span
+                      data-testid="writing-word-counter"
+                      className="text-slate-600"
+                    >
+                      {wordCount} words
+                    </span>
+                  </div>
+                </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-            <button
-              type="button"
-              disabled={currentIndex === 0}
-              onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-45"
-            >
-              {t.exams.prevQuestion}
-            </button>
+                {task.contextText && (
+                  <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-relaxed text-slate-700">
+                    {task.contextText}
+                  </p>
+                )}
 
-            <div className="flex items-center gap-3">
-              {currentIndex < questions.length - 1 ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCurrentIndex((i) => Math.min(questions.length - 1, i + 1))
-                  }
-                  className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                <h2
+                  data-testid="active-writing-prompt"
+                  className="font-display text-xl font-semibold text-slate-900"
                 >
-                  {t.exams.nextQuestion}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="submit-exam-btn"
-                  onClick={handleSubmitExam}
-                  className="rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-800"
-                >
-                  {t.exams.submitExam(answeredCount, questions.length)}
-                </button>
-              )}
-            </div>
-          </div>
-        </section>
+                  {wPrompt}
+                </h2>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-y border-slate-100 py-2 text-xs text-slate-600">
+                  <span>
+                    <strong className="text-slate-800">Grading Criteria (100 Marks):</strong>{' '}
+                    Verb & Grammar Accuracy (50) · Lines Written (30) · Topic & Structure (20)
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  <label
+                    htmlFor={`writing-input-${task.id}`}
+                    className="block text-xs font-medium text-slate-600"
+                  >
+                    Write freely about this topic below — {wHint}
+                  </label>
+                  <textarea
+                    id={`writing-input-${task.id}`}
+                    data-testid="writing-response-input"
+                    dir="ltr"
+                    rows={6}
+                    value={currentResponse}
+                    onChange={(e) =>
+                      setWritingResponses((prev) => ({
+                        ...prev,
+                        [task.id]: e.target.value,
+                      }))
+                    }
+                    placeholder={`Write at least ${task.minLines} lines about "${wTitle}" in complete English sentences. The system will check your verbs, grammar, lines written, and award your marks...`}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                  <button
+                    type="button"
+                    disabled={currentIndex === 0}
+                    onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
+                    className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-45"
+                  >
+                    {t.exams.prevQuestion}
+                  </button>
+
+                  <div className="flex items-center gap-3">
+                    {currentIndex < totalSteps - 1 ? (
+                      <button
+                        type="button"
+                        data-testid="next-step-btn"
+                        onClick={() =>
+                          setCurrentIndex((i) => Math.min(totalSteps - 1, i + 1))
+                        }
+                        className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                      >
+                        Next Writing Topic
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={submittingExam}
+                        data-testid="submit-exam-btn"
+                        onClick={() => void handleSubmitExam()}
+                        className="rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+                      >
+                        {submittingExam
+                          ? 'Checking Verbs & Grammar...'
+                          : t.exams.submitExam(completedCount, totalSteps)}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </section>
+            );
+          })()
+        ) : null}
       </div>
     );
   }
@@ -879,6 +1249,9 @@ export function ExamCenter({
                   </h2>
                   <p className="text-sm text-slate-600">
                     {t.exams.testsAreas(locLevel.focusAreas[0], locLevel.focusAreas[1])}
+                  </p>
+                  <p className="font-mono text-xs text-slate-500">
+                    12 Multiple-Choice · 4 Writing Parts (16 Total)
                   </p>
                 </div>
 
@@ -1059,7 +1432,7 @@ export function ExamCenter({
                   >
                     <div className="space-y-2">
                       <p className="font-mono text-[11px] font-semibold text-blue-700">
-                        {t.exams.practiceExamCardMeta(item.examNumber, item.globalNumber, 5)}
+                        {t.exams.practiceExamCardMeta(item.examNumber, item.globalNumber, 5)} · +4 Writing
                       </p>
                       <h3 className="font-display text-base font-semibold leading-snug text-slate-900">
                         {localizedTitle}

@@ -207,7 +207,11 @@ export function OfficialResultCard({
         {/* Section Performance Breakdown (Clean hairline grid, no boxed sub-cards) */}
         {card.categoryBreakdown && card.categoryBreakdown.length > 0 && (
           <div className="mt-5 border-t border-slate-200 pt-4">
-            <div className="grid grid-cols-2 gap-x-5 gap-y-3 sm:grid-cols-4">
+            <div
+              className={`grid grid-cols-2 gap-x-5 gap-y-3 ${
+                card.categoryBreakdown.length >= 5 ? 'sm:grid-cols-5' : 'sm:grid-cols-4'
+              }`}
+            >
               {card.categoryBreakdown.map((cat) => {
                 const catPct =
                   cat.total > 0 ? Math.round((cat.correct / cat.total) * 100) : 0;

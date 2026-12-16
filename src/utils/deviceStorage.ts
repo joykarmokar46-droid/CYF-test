@@ -44,6 +44,7 @@ const VALID_CATEGORIES = new Set<ExamCategory>([
   'Vocabulary',
   'Structure',
   'Comprehension',
+  'Writing',
 ]);
 
 function sanitizeExamResultCards(raw: unknown): SavedExamResultCard[] {

@@ -106,10 +106,12 @@ function drawCategoryColumns(
   startY: number,
   totalWidth: number
 ): void {
-  const items = breakdown.slice(0, 4);
+  const items = breakdown.slice(0, 5);
   if (items.length === 0) return;
 
-  const gap = 24;
+  const isFiveCols = items.length >= 5;
+  const gap = isFiveCols ? 16 : 24;
+  const padX = isFiveCols ? 16 : 20;
   const colW = (totalWidth - gap * (items.length - 1)) / items.length;
 
   items.forEach((item, idx) => {
@@ -129,23 +131,23 @@ function drawCategoryColumns(
     // Category label
     ctx.textAlign = 'left';
     ctx.fillStyle = '#475569';
-    ctx.font = '600 16px "Plus Jakarta Sans", system-ui, sans-serif';
-    ctx.fillText(item.category, x + 20, startY + 34);
+    ctx.font = `600 ${isFiveCols ? 15 : 16}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    ctx.fillText(item.category, x + padX, startY + 34);
 
     // Ratio & percentage
     ctx.fillStyle = '#0F172A';
-    ctx.font = '600 28px "IBM Plex Mono", ui-monospace, monospace';
-    ctx.fillText(`${item.correct} / ${item.total}`, x + 20, startY + 74);
+    ctx.font = `600 ${isFiveCols ? 25 : 28}px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.fillText(`${item.correct} / ${item.total}`, x + padX, startY + 74);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = barFill;
-    ctx.font = '600 18px "IBM Plex Mono", ui-monospace, monospace';
-    ctx.fillText(`${pct}%`, x + colW - 20, startY + 72);
+    ctx.font = `600 ${isFiveCols ? 16 : 18}px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.fillText(`${pct}%`, x + colW - padX, startY + 72);
 
     // Mini accuracy progress bar
-    const barX = x + 20;
+    const barX = x + padX;
     const barY = startY + 92;
-    const barW = colW - 40;
+    const barW = colW - padX * 2;
     ctx.fillStyle = '#E2E8F0';
     drawRoundedRect(ctx, barX, barY, barW, 7, 3.5);
     ctx.fill();

@@ -16,7 +16,7 @@ import {
   isEnglishLanguageName,
   isHindiLanguageName,
 } from '../data/worldLanguages';
-import type { ExamQuestion, Lesson, LevelId } from '../types/learning';
+import type { ExamQuestion, ExamWritingTask, Lesson, LevelId } from '../types/learning';
 import { isStaticLiveServerMode } from './localSpeechFallback';
 
 export interface StaticContentBundle {
@@ -207,7 +207,10 @@ export function buildLessonBatchItems(lesson: Lesson): Record<string, string> {
   return items;
 }
 
-export function buildExamBatchItems(questions: ExamQuestion[]): Record<string, string> {
+export function buildExamBatchItems(
+  questions: ExamQuestion[],
+  writingTasks: ExamWritingTask[] = []
+): Record<string, string> {
   const items: Record<string, string> = {};
   for (const q of questions) {
     items[`q.${q.id}.category`] = q.category;
@@ -216,6 +219,11 @@ export function buildExamBatchItems(questions: ExamQuestion[]): Record<string, s
       items[`q.${q.id}.passage`] = q.passage;
     }
     items[`q.${q.id}.explanation`] = q.explanation;
+  }
+  for (const w of writingTasks) {
+    items[`w.${w.id}.title`] = w.title;
+    items[`w.${w.id}.prompt`] = w.prompt;
+    items[`w.${w.id}.rubricHint`] = w.rubricHint;
   }
   return items;
 }
